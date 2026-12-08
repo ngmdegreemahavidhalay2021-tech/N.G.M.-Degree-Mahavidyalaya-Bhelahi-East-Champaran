@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   GraduationCap,
   Save,
@@ -54,6 +54,11 @@ import { db } from '../lib/firebase';
 import * as XLSX from 'xlsx';
 import { usePortalTheme } from '../lib/themeManager';
 import { PortalThemeSelector } from './PortalThemeSelector';
+import {
+  buildUniversalSearchIndex,
+  searchUniversalStudents,
+  UniversalSearchEntry,
+} from '../lib/universalStudentSearch';
 
 interface PublicPracticalFormProps {
   token: string;
@@ -109,6 +114,17 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
   // Examiner name & table search
   const [inchargeDisplayName, setInchargeDisplayName] = useState('');
   const [tableSearch, setTableSearch] = useState('');
+
+  // Universal Student Search state (Staff & Incharge isolated UI enhancement)
+  const [universalQuery, setUniversalQuery] = useState('');
+  const [universalDropdownOpen, setUniversalDropdownOpen] = useState(false);
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(0);
+  const [selectedUniversalStudent, setSelectedUniversalStudent] = useState<UniversalSearchEntry | null>(null);
+  const [pendingScrollTarget, setPendingScrollTarget] = useState<UniversalSearchEntry | null>(null);
+  const [highlightedStudentId, setHighlightedStudentId] = useState<string | null>(null);
+  const universalSearchContainerRef = useRef<HTMLDivElement | null>(null);
+  const candidateRowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
+  const candidateInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   // Secure Access Gate (In-Charge Verification)
   const [accessVerified, setAccessVerified] = useState<boolean>(() => {
@@ -173,6 +189,86 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
   useEffect(() => {
     loadExaminationData();
   }, [token]);
+
+  // Pre-indexed Universal Student Search index across existing student records in this form
+  const universalSearchIndex = useMemo(() => {
+    const sourceRecords = allEnrollments.length > 0 ? allEnrollments : candidates;
+    const allowedSubjects = assignedSubjects.map((s) => s.subjectName);
+    return buildUniversalSearchIndex(sourceRecords, {
+      defaultSubject: practicalForm?.subjectName || activeSubject || 'PRACTICAL',
+      allowedSubjects,
+    });
+  }, [allEnrollments, candidates, assignedSubjects, practicalForm?.subjectName, activeSubject]);
+
+  const universalSearchResults = useMemo(
+    () =>
+      searchUniversalStudents(universalSearchIndex, universalQuery, {
+        activeSubject,
+        limit: 40,
+      }),
+    [universalSearchIndex, universalQuery, activeSubject]
+  );
+
+  // Close Universal Search dropdown on outside click
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (
+        universalSearchContainerRef.current &&
+        !universalSearchContainerRef.current.contains(e.target as Node)
+      ) {
+        setUniversalDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // Scroll to, highlight, and focus the selected student's row once active subject candidates render
+  useEffect(() => {
+    if (!pendingScrollTarget) return;
+    if (activeSubject.trim().toUpperCase() !== pendingScrollTarget.subject.trim().toUpperCase()) {
+      return;
+    }
+
+    const matched = candidates.find(
+      (c) =>
+        c.studentId === pendingScrollTarget.studentId ||
+        c.rollNumber.trim().toUpperCase() === pendingScrollTarget.rollUpper
+    );
+    if (!matched) return;
+
+    const targetId = matched.studentId;
+    setHighlightedStudentId(targetId);
+
+    const timer = setTimeout(() => {
+      const rowEl = candidateRowRefs.current[targetId];
+      if (rowEl) {
+        rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      const inpEl = candidateInputRefs.current[targetId];
+      if (inpEl && !inpEl.disabled) {
+        inpEl.focus({ preventScroll: true });
+        inpEl.select();
+      }
+      setPendingScrollTarget(null);
+    }, 60);
+
+    return () => clearTimeout(timer);
+  }, [candidates, activeSubject, pendingScrollTarget]);
+
+  const handleSelectUniversalStudent = async (entry: UniversalSearchEntry) => {
+    setUniversalDropdownOpen(false);
+    setSelectedUniversalStudent(entry);
+    setTableSearch('');
+    setPendingScrollTarget(entry);
+
+    if (
+      practicalForm &&
+      entry.subject.trim().toUpperCase() !== activeSubject.trim().toUpperCase()
+    ) {
+      await handleSwitchSubject(entry.subject);
+    }
+  };
 
   // Handle In-Charge verification confirmation
   const handleVerifyAccess = () => {
@@ -1426,6 +1522,189 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
 
       {/* Main Container */}
       <main className="max-w-5xl mx-auto px-4 pt-6 space-y-5">
+        {/* UNIVERSAL STUDENT SEARCH BAR (STAFF & INCHARGE) */}
+        <div
+          ref={universalSearchContainerRef}
+          className="relative z-20 bg-white border border-slate-200 rounded-2xl p-3.5 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <label
+              htmlFor="universal-student-search-input"
+              className="text-xs font-bold text-slate-700 flex items-center gap-1.5"
+            >
+              <Search className="w-3.5 h-3.5 text-blue-600" />
+              <span>Universal Student Search</span>
+            </label>
+            <span className="text-[11px] font-mono text-slate-500">
+              {universalQuery.trim()
+                ? `${universalSearchResults.totalMatches} match${universalSearchResults.totalMatches === 1 ? '' : 'es'}`
+                : `${universalSearchIndex.length} students indexed`}
+            </span>
+          </div>
+
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+            <input
+              id="universal-student-search-input"
+              type="text"
+              value={universalQuery}
+              onFocus={() => {
+                if (universalQuery.trim()) setUniversalDropdownOpen(true);
+              }}
+              onChange={(e) => {
+                const next = e.target.value;
+                setUniversalQuery(next);
+                setActiveSuggestionIdx(0);
+                setUniversalDropdownOpen(next.trim().length > 0);
+              }}
+              onKeyDown={(e) => {
+                const list = universalSearchResults.matches;
+                if (e.key === 'Escape') {
+                  setUniversalDropdownOpen(false);
+                  return;
+                }
+                if (!universalDropdownOpen || list.length === 0) return;
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setActiveSuggestionIdx((prev) => Math.min(list.length - 1, prev + 1));
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setActiveSuggestionIdx((prev) => Math.max(0, prev - 1));
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  const chosen = list[activeSuggestionIdx] || list[0];
+                  if (chosen) handleSelectUniversalStudent(chosen);
+                }
+              }}
+              placeholder="Search by Roll No., Last 6 Digits, Partial Roll, or Student Name..."
+              autoComplete="off"
+              className="w-full pl-10 pr-9 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+            />
+            {universalQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUniversalQuery('');
+                  setUniversalDropdownOpen(false);
+                }}
+                aria-label="Clear student search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-md text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+
+            {/* Live Instant Suggestions Dropdown */}
+            {universalDropdownOpen && universalQuery.trim().length > 0 && (
+              <div className="absolute left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-xl shadow-xl overflow-hidden z-30">
+                {universalSearchResults.matches.length === 0 ? (
+                  <div className="px-4 py-4 text-xs text-slate-500 text-center">
+                    No matching students found for &ldquo;{universalQuery.trim()}&rdquo;.
+                  </div>
+                ) : (
+                  <>
+                    <div className="max-h-72 overflow-y-auto divide-y divide-slate-100">
+                      {universalSearchResults.matches.map((item, idx) => {
+                        const isKeyboardActive = idx === activeSuggestionIdx;
+                        const isInActiveSubject =
+                          item.subject.toUpperCase() === activeSubject.trim().toUpperCase();
+                        const existingInput = isInActiveSubject ? inputMap[item.studentId] : undefined;
+                        const statusText = !isInActiveSubject
+                          ? `Switch to ${item.subject}`
+                          : !existingInput
+                            ? 'Pending'
+                            : !existingInput.isPresent
+                              ? 'Absent'
+                              : existingInput.marks !== ''
+                                ? `Marks: ${existingInput.marks}`
+                                : 'Pending';
+
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            onMouseEnter={() => setActiveSuggestionIdx(idx)}
+                            onClick={() => handleSelectUniversalStudent(item)}
+                            className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                              isKeyboardActive ? 'bg-blue-50' : 'hover:bg-slate-50/80'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-bold text-slate-900 truncate">
+                                  {item.studentName}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 font-mono text-[11px] font-bold text-blue-700">
+                                  {item.rollNumber}
+                                </span>
+                                {assignedSubjects.length > 1 && (
+                                  <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-[10px] font-bold text-blue-700">
+                                    {item.subject}
+                                  </span>
+                                )}
+                              </div>
+                              {item.fatherName && (
+                                <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                                  Father&apos;s Name: {item.fatherName}
+                                </div>
+                              )}
+                            </div>
+
+                            <span className="shrink-0 text-[11px] font-mono font-semibold text-slate-500">
+                              {statusText}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="px-3.5 py-1.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+                      <span>
+                        {universalSearchResults.totalMatches > universalSearchResults.matches.length
+                          ? `Showing top ${universalSearchResults.matches.length} of ${universalSearchResults.totalMatches} matches — type more to narrow`
+                          : `${universalSearchResults.totalMatches} matching record${universalSearchResults.totalMatches === 1 ? '' : 's'}`}
+                      </span>
+                      <span>Click a student to open record</span>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {selectedUniversalStudent && (
+            <div className="mt-2.5 px-3 py-2 rounded-xl bg-blue-50/70 border border-blue-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-blue-900">
+                <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span>
+                  Selected: <strong>{selectedUniversalStudent.studentName}</strong>{' '}
+                  <span className="font-mono font-bold">({selectedUniversalStudent.rollNumber})</span>
+                  {assignedSubjects.length > 1 ? ` • ${selectedUniversalStudent.subject}` : ''}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSelectUniversalStudent(selectedUniversalStudent)}
+                  className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
+                >
+                  Jump to Row
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedUniversalStudent(null);
+                    setHighlightedStudentId(null);
+                  }}
+                  aria-label="Dismiss selected student"
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* PERSONALIZED WELCOME BANNER (UPGRADE 04 REQUIREMENT) */}
         <div className="bg-gradient-to-r from-blue-700 via-indigo-700 to-blue-800 rounded-2xl p-5 text-white shadow-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div>
@@ -1640,11 +1919,21 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
                     const inp = inputMap[c.studentId] || { marks: '', isPresent: true, remarks: '' };
                     const isPresent = inp.isPresent;
                     const hasMark = isPresent && inp.marks !== '' && !isNaN(Number(inp.marks));
+                    const isHighlighted = highlightedStudentId === c.studentId;
 
                     return (
                       <tr
                         key={c.studentId}
-                        className={!isPresent ? 'bg-rose-50/50' : 'hover:bg-slate-50/80 transition-colors'}
+                        ref={(el) => {
+                          candidateRowRefs.current[c.studentId] = el;
+                        }}
+                        className={
+                          isHighlighted
+                            ? 'bg-blue-50/70 ring-2 ring-inset ring-blue-500 transition-colors'
+                            : !isPresent
+                              ? 'bg-rose-50/50'
+                              : 'hover:bg-slate-50/80 transition-colors'
+                        }
                       >
                         {/* 1. SN. */}
                         <td className="py-3 px-3 text-center font-mono text-slate-400 font-medium">
@@ -1658,8 +1947,13 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
 
                         {/* 3. NAME OF STUDENT (with Father's Name directly below) */}
                         <td className="py-3 px-4">
-                          <div className="font-semibold text-slate-900 leading-snug">
-                            {c.studentName}
+                          <div className="font-semibold text-slate-900 leading-snug flex items-center gap-2">
+                            <span>{c.studentName}</span>
+                            {isHighlighted && (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-600 text-white text-[10px] font-bold">
+                                Selected
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-slate-500 font-normal mt-0.5">
                             {c.fatherName ? `Father's Name: ${c.fatherName}` : "Father's Name: —"}
@@ -1670,6 +1964,9 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
                         <td className="py-3 px-4 text-center">
                           <div className="flex items-center justify-center gap-1.5">
                             <input
+                              ref={(el) => {
+                                candidateInputRefs.current[c.studentId] = el;
+                              }}
                               type="number"
                               step={allowDecimals ? '0.1' : '1'}
                               min={0}
