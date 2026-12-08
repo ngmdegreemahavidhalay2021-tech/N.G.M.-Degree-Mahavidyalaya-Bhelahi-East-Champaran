@@ -1792,7 +1792,7 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
           </div>
 
           {/* Active Subject Metrics Strip */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs">
             <div>
               <span className="text-slate-500 block">Active Subject:</span>
               <strong className="text-sm text-blue-700 font-bold">{activeSubject}</strong>
@@ -1815,6 +1815,12 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
               <span className="text-slate-500 block">Saved / Absent:</span>
               <strong className="text-emerald-700 font-mono font-bold">
                 {evaluatedCount} / {absentCount}
+              </strong>
+            </div>
+            <div>
+              <span className="text-slate-500 block">Pending Students:</span>
+              <strong className="text-amber-700 font-mono font-bold">
+                {pendingCount} / {candidates.length}
               </strong>
             </div>
           </div>
