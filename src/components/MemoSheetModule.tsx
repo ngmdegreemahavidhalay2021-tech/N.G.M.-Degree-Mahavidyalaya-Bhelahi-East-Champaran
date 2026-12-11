@@ -29,6 +29,7 @@ import {
   getAcademicSemesters,
   getAcademicSessions,
   getMemoSheetConfig,
+  invalidateMemoCache,
   saveMemoSheetConfig,
 } from '../services/memoService';
 import {
@@ -635,10 +636,12 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
     if (!selectedSession || !selectedSemester || !selectedCategory) return;
     setLoadingSubjects(true);
     try {
+      invalidateMemoCache();
       const list = await fetchMemoSubjectsForSelection(
         selectedSession,
         selectedSemester,
-        selectedCategory
+        selectedCategory,
+        true
       );
       setAvailableSubjects(list);
       if (selectedSubject) {

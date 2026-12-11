@@ -1,0 +1,61 @@
+====================================================================
+FIREBASE CLOUD FIRESTORE — COMPLETE READ-ONLY BACKUP SUMMARY
+====================================================================
+Project ID              : vast-archive-1dzcr
+Firestore Database ID   : ai-studio-bf141177-705a-4793-b2bc-644ebb83d388
+Backup Mode             : Strict Read-Only (Firestore REST runQuery + runAggregationQuery)
+Started At (UTC)        : 2026-12-11T06:40:34.554Z
+Completed At (UTC)      : 2026-12-11T06:40:46.632Z
+
+--- VERIFICATION SUMMARY ---
+Pre-Export Live Total Documents  : 8014
+Exported Unique Documents        : 8014
+Post-Export Live Total Documents : 8014
+Exact Count Match                : YES (100% VERIFIED)
+Collections With Documents       : 23 (23 top-level, 0 subcollections)
+Failed / Inaccessible Collections: 0 (None)
+Credential Fields Redacted       : 1 (admins/admin_ngm_principal.passwordHash)
+
+--- COLLECTION-WISE DOCUMENT COUNTS (EXPORTED vs LIVE VERIFIED) ---
+  - academicPapers                   : exported=    8 | live=    8 | match=OK
+  - academicSemesters                : exported=    8 | live=    8 | match=OK
+  - academicSessions                 : exported=    4 | live=    4 | match=OK
+  - activityLogs                     : exported= 1076 | live= 1076 | match=OK
+  - admins                           : exported=    1 | live=    1 | match=OK
+  - deletionAuditLogs                : exported=    3 | live=    3 | match=OK
+  - departments                      : exported=    3 | live=    3 | match=OK
+  - examinerAssignments              : exported=    0 | live=    0 | match=OK
+  - formEnrollments                  : exported= 2252 | live= 2252 | match=OK
+  - marks                            : exported= 1514 | live= 1514 | match=OK
+  - memoSheetConfigs                 : exported=   17 | live=   17 | match=OK
+  - paperStudents                    : exported= 3064 | live= 3064 | match=OK
+  - practicalForms                   : exported=   10 | live=   10 | match=OK
+  - practicalMarksFmSettings         : exported=    0 | live=    0 | match=OK
+  - practicalSubjects                : exported=    7 | live=    7 | match=OK
+  - practical_exams                  : exported=    0 | live=    0 | match=OK
+  - students                         : exported=   10 | live=   10 | match=OK
+  - subjectUpdateCategories          : exported=    6 | live=    6 | match=OK
+  - subjectUpdateCombinations        : exported=    0 | live=    0 | match=OK
+  - subjectUpdateDepartments         : exported=    2 | live=    2 | match=OK
+  - subjectUpdateLogs                : exported=    2 | live=    2 | match=OK
+  - subjectUpdateNepConfigs          : exported=    0 | live=    0 | match=OK
+  - subjectUpdateSelectionForms      : exported=    0 | live=    0 | match=OK
+  - subjectUpdateSemesters           : exported=    8 | live=    8 | match=OK
+  - subjectUpdateSessions            : exported=    4 | live=    4 | match=OK
+  - subjectUpdateStaff               : exported=    0 | live=    0 | match=OK
+  - subjectUpdateStaffAssignments    : exported=    0 | live=    0 | match=OK
+  - subjectUpdateStudentGroups       : exported=    0 | live=    0 | match=OK
+  - subjectUpdateStudents            : exported=    0 | live=    0 | match=OK
+  - subjectUpdateSubjects            : exported=    6 | live=    6 | match=OK
+  - subjectUpdateSystemSettings      : exported=    1 | live=    1 | match=OK
+  - subjectUpdateWorkAllocations     : exported=    0 | live=    0 | match=OK
+  - subjects                         : exported=    6 | live=    6 | match=OK
+  - systemSettings                   : exported=    2 | live=    2 | match=OK
+
+--- SUBCOLLECTIONS DISCOVERED ---
+  - None (0 subcollection documents exist in the live database; verified via allDescendants aggregation)
+
+--- SECURITY & INTEGRITY NOTES ---
+  - No existing website code, Firestore rules, indexes, settings, or documents were modified.
+  - Password hashes / recovery credentials were redacted as [REDACTED_CREDENTIAL].
+====================================================================

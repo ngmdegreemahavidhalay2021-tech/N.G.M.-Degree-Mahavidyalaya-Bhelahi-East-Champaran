@@ -61,9 +61,6 @@ import {
   reopenExaminerAssignment,
   generatePermanentPaperStudentId,
   matchPracticalSubject,
-  subscribeToAcademicSessions,
-  subscribeToPracticalSubjects,
-  subscribeToAcademicPapers,
 } from '../services/collegeService';
 
 interface StudentModuleProps {
@@ -191,10 +188,14 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
   };
 
   useEffect(() => {
-    const unsubs: Array<() => void> = [];
-
-    const u1 = subscribeToAcademicSessions(
-      (sessList) => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [sessList, subjList] = await Promise.all([
+          getAcademicSessions(),
+          getPracticalSubjects(),
+        ]);
+        if (cancelled) return;
         setSessions(sessList);
         if (sessList.length > 0) {
           setSelectedSession((curr) => {
@@ -203,29 +204,28 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
             return has2025 ? '2025-29' : sessList[0].sessionName;
           });
         }
-      },
-      (err: any) => console.warn('Academic sessions subscription notice:', err?.message || err)
-    );
-    unsubs.push(u1);
-
-    const u2 = subscribeToPracticalSubjects(
-      (subjList) => {
         setPracticalSubjects(subjList);
-      },
-      (err: any) => console.warn('Practical subjects subscription notice:', err?.message || err)
-    );
-    unsubs.push(u2);
+      } catch (err: any) {
+        if (!cancelled) {
+          console.warn('Academic master load notice:', err?.message || err);
+        }
+      }
+    })();
 
-    return () => unsubs.forEach((u) => u());
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
-    setLoadingPapers(true);
-    const uPaper = subscribeToAcademicPapers(
-      async (papersList) => {
+    let cancelled = false;
+    (async () => {
+      try {
+        setLoadingPapers(true);
+        const papersList = await getAcademicPapers(selectedSession, selectedSemester, selectedSubjectType);
+        if (cancelled) return;
         setPapers(papersList);
 
-        // Load students and assignments for each paper
         const studMap: Record<string, PaperStudent[]> = {};
         const asgnMap: Record<string, ExaminerAssignment[]> = {};
 
@@ -240,20 +240,23 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
           })
         );
 
+        if (cancelled) return;
         setPaperStudentsMap(studMap);
         setPaperAssignmentsMap(asgnMap);
-        setLoadingPapers(false);
-      },
-      selectedSession,
-      selectedSemester,
-      selectedSubjectType,
-      (err: any) => {
-        console.warn('Academic papers subscription notice:', err?.message || err);
-        setLoadingPapers(false);
+      } catch (err: any) {
+        if (!cancelled) {
+          console.warn('Academic papers load notice:', err?.message || err);
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingPapers(false);
+        }
       }
-    );
+    })();
 
-    return () => uPaper();
+    return () => {
+      cancelled = true;
+    };
   }, [selectedSession, selectedSemester, selectedSubjectType]);
 
   const loadPapersForSelection = async () => {

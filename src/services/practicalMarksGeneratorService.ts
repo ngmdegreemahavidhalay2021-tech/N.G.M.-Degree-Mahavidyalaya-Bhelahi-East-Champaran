@@ -5,6 +5,7 @@ import {
   Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { registerCacheInvalidator } from '../lib/cacheInvalidation';
 import {
   AcademicSemester,
   AcademicSession,
@@ -126,92 +127,146 @@ export function compareRollNumbersAscending(a: string, b: string): number {
   return sa.localeCompare(sb, undefined, { numeric: true, sensitivity: 'base' });
 }
 
+let snapshotInFlight: Promise<PracticalMarksDatabaseSnapshot> | null = null;
+let cachedSnapshot: { value: PracticalMarksDatabaseSnapshot; timestamp: number } | null = null;
+const SNAPSHOT_CACHE_TTL_MS = 30000;
+
+export function invalidatePracticalMarksSnapshotCache(): void {
+  cachedSnapshot = null;
+}
+
+registerCacheInvalidator('practicalMarks', invalidatePracticalMarksSnapshotCache);
+
 /**
  * Fetches a read-only snapshot of all relevant practical examination collections.
  * Strictly read-only — never modifies any ERP collection.
  */
-export async function fetchPracticalMarksDatabaseSnapshot(): Promise<PracticalMarksDatabaseSnapshot> {
-  const [
-    sessSnap,
-    semSnap,
-    deptSnap,
-    formSnap,
-    enrSnap,
-    markSnap,
-    assignSnap,
-    paperStudSnap,
-  ] = await Promise.all([
-    getDocs(collection(db, 'academicSessions')),
-    getDocs(collection(db, 'academicSemesters')),
-    getDocs(collection(db, 'departments')),
-    getDocs(collection(db, 'practicalForms')),
-    getDocs(collection(db, 'formEnrollments')),
-    getDocs(collection(db, 'marks')),
-    getDocs(collection(db, 'examinerAssignments')),
-    getDocs(collection(db, 'paperStudents')),
-  ]);
+export async function fetchPracticalMarksDatabaseSnapshot(
+  forceRefresh = false
+): Promise<PracticalMarksDatabaseSnapshot> {
+  const now = Date.now();
+  if (!forceRefresh && cachedSnapshot && now - cachedSnapshot.timestamp < SNAPSHOT_CACHE_TTL_MS) {
+    return cachedSnapshot.value;
+  }
+  if (!forceRefresh && snapshotInFlight) {
+    return snapshotInFlight;
+  }
 
-  const sessions: AcademicSession[] = [];
-  sessSnap.forEach((d) => sessions.push({ id: d.id, ...(d.data() as Omit<AcademicSession, 'id'>) }));
-  sessions.sort((a, b) => a.sessionName.localeCompare(b.sessionName));
+  const run = async (): Promise<PracticalMarksDatabaseSnapshot> => {
+    const [
+      sessSnap,
+      semSnap,
+      deptSnap,
+      formSnap,
+      enrSnap,
+      markSnap,
+      assignSnap,
+      paperStudSnap,
+    ] = await Promise.all([
+      getDocs(collection(db, 'academicSessions')),
+      getDocs(collection(db, 'academicSemesters')),
+      getDocs(collection(db, 'departments')),
+      getDocs(collection(db, 'practicalForms')),
+      getDocs(collection(db, 'formEnrollments')),
+      getDocs(collection(db, 'marks')),
+      getDocs(collection(db, 'examinerAssignments')),
+      getDocs(collection(db, 'paperStudents')),
+    ]);
 
-  const semesters: AcademicSemester[] = [];
-  semSnap.forEach((d) => semesters.push({ id: d.id, ...(d.data() as Omit<AcademicSemester, 'id'>) }));
-  semesters.sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+    const sessions: AcademicSession[] = [];
+    sessSnap.forEach((d) => sessions.push({ id: d.id, ...(d.data() as Omit<AcademicSession, 'id'>) }));
+    sessions.sort((a, b) => a.sessionName.localeCompare(b.sessionName));
 
-  const departments: Department[] = [];
-  deptSnap.forEach((d) => departments.push({ id: d.id, ...(d.data() as Omit<Department, 'id'>) }));
-  departments.sort((a, b) => a.name.localeCompare(b.name));
+    const semesters: AcademicSemester[] = [];
+    semSnap.forEach((d) => semesters.push({ id: d.id, ...(d.data() as Omit<AcademicSemester, 'id'>) }));
+    semesters.sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
 
-  const practicalForms: PracticalForm[] = [];
-  formSnap.forEach((d) => practicalForms.push({ id: d.id, ...(d.data() as Omit<PracticalForm, 'id'>) }));
+    const departments: Department[] = [];
+    deptSnap.forEach((d) => departments.push({ id: d.id, ...(d.data() as Omit<Department, 'id'>) }));
+    departments.sort((a, b) => a.name.localeCompare(b.name));
 
-  const formEnrollments: FormEnrollment[] = [];
-  enrSnap.forEach((d) => formEnrollments.push({ id: d.id, ...(d.data() as Omit<FormEnrollment, 'id'>) }));
+    const practicalForms: PracticalForm[] = [];
+    formSnap.forEach((d) => practicalForms.push({ id: d.id, ...(d.data() as Omit<PracticalForm, 'id'>) }));
 
-  const marks: MarksRecord[] = [];
-  markSnap.forEach((d) => marks.push({ id: d.id, ...(d.data() as Omit<MarksRecord, 'id'>) }));
+    const formEnrollments: FormEnrollment[] = [];
+    enrSnap.forEach((d) => formEnrollments.push({ id: d.id, ...(d.data() as Omit<FormEnrollment, 'id'>) }));
 
-  const examinerAssignments: ExaminerAssignment[] = [];
-  assignSnap.forEach((d) =>
-    examinerAssignments.push({ id: d.id, ...(d.data() as Omit<ExaminerAssignment, 'id'>) })
-  );
+    const marks: MarksRecord[] = [];
+    markSnap.forEach((d) => marks.push({ id: d.id, ...(d.data() as Omit<MarksRecord, 'id'>) }));
 
-  const paperStudents: PaperStudent[] = [];
-  paperStudSnap.forEach((d) =>
-    paperStudents.push({ id: d.id, ...(d.data() as Omit<PaperStudent, 'id'>) })
-  );
+    const examinerAssignments: ExaminerAssignment[] = [];
+    assignSnap.forEach((d) =>
+      examinerAssignments.push({ id: d.id, ...(d.data() as Omit<ExaminerAssignment, 'id'>) })
+    );
 
-  return {
-    sessions,
-    semesters,
-    departments,
-    practicalForms,
-    formEnrollments,
-    marks,
-    examinerAssignments,
-    paperStudents,
-    loadedAt: new Date().toISOString(),
+    const paperStudents: PaperStudent[] = [];
+    paperStudSnap.forEach((d) =>
+      paperStudents.push({ id: d.id, ...(d.data() as Omit<PaperStudent, 'id'>) })
+    );
+
+    const result: PracticalMarksDatabaseSnapshot = {
+      sessions,
+      semesters,
+      departments,
+      practicalForms,
+      formEnrollments,
+      marks,
+      examinerAssignments,
+      paperStudents,
+      loadedAt: new Date().toISOString(),
+    };
+    cachedSnapshot = { value: result, timestamp: Date.now() };
+    return result;
   };
+
+  snapshotInFlight = run().finally(() => {
+    snapshotInFlight = null;
+  });
+  return snapshotInFlight;
 }
 
 /**
- * Live listener on `marks`, `practicalForms`, and `examinerAssignments` so newly added
- * Practical Marks records are automatically detected without requiring manual page reloads.
+ * Optional live listener helper. Properly ignores initial per-listener snapshots
+ * so initial load never triggers a duplicate full-database fetch.
  */
 export function subscribeToPracticalMarksUpdates(onChange: () => void): Unsubscribe {
-  let initializedCount = 0;
-  const markReady = () => {
-    initializedCount++;
-    // Trigger immediately once initial snapshots settle and on every subsequent change
-    if (initializedCount >= 3) {
-      onChange();
-    }
-  };
+  let hasInitMarks = false;
+  let hasInitForms = false;
+  let hasInitAssigns = false;
 
-  const u1 = onSnapshot(collection(db, 'marks'), () => markReady(), () => {});
-  const u2 = onSnapshot(collection(db, 'practicalForms'), () => markReady(), () => {});
-  const u3 = onSnapshot(collection(db, 'examinerAssignments'), () => markReady(), () => {});
+  const u1 = onSnapshot(
+    collection(db, 'marks'),
+    () => {
+      if (!hasInitMarks) {
+        hasInitMarks = true;
+        return;
+      }
+      onChange();
+    },
+    () => {}
+  );
+  const u2 = onSnapshot(
+    collection(db, 'practicalForms'),
+    () => {
+      if (!hasInitForms) {
+        hasInitForms = true;
+        return;
+      }
+      onChange();
+    },
+    () => {}
+  );
+  const u3 = onSnapshot(
+    collection(db, 'examinerAssignments'),
+    () => {
+      if (!hasInitAssigns) {
+        hasInitAssigns = true;
+        return;
+      }
+      onChange();
+    },
+    () => {}
+  );
 
   return () => {
     u1();

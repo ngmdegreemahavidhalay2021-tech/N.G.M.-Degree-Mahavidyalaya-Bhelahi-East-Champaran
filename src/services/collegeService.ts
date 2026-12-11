@@ -15,6 +15,20 @@ import {
   Unsubscribe,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { invalidateCrossModuleCaches, registerCacheInvalidator } from '../lib/cacheInvalidation';
+import {
+  isPracticalFormMarksLocked as checkPracticalFormMarksLocked,
+  isPracticalFormSubjectLocked,
+  findSubjectLockEntry,
+  isSubjectAdminUnlocked,
+  hasAnyLockedOrUnlockedSubjects,
+  getLockedSubjectsSummary,
+  resolveSubjectLockKey,
+  computeSubjectFinalSubmitUpdate,
+  hasSubjectLockEntries,
+  isSubjectEntryLocked,
+  type SubjectTargetInput,
+} from '../lib/practicalFormLock';
 import {
   Department,
   Subject,
@@ -145,6 +159,7 @@ export async function createDepartment(data: Omit<Department, 'id' | 'createdAt'
 
   try {
     await setDoc(doc(db, 'departments', id), dept);
+    invalidateCrossModuleCaches();
     await logActivity('DEPARTMENT_CREATED', `Added department ${dept.name} (${dept.code})`, 'Department', id);
     return dept;
   } catch (err) {
@@ -155,6 +170,7 @@ export async function createDepartment(data: Omit<Department, 'id' | 'createdAt'
 export async function updateDepartment(id: string, updates: Partial<Department>): Promise<void> {
   try {
     await updateDoc(doc(db, 'departments', id), updates);
+    invalidateCrossModuleCaches();
     await logActivity('DEPARTMENT_UPDATED', `Updated department details for ${id}`, 'Department', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `departments/${id}`);
@@ -174,6 +190,7 @@ export async function deleteDepartment(id: string): Promise<void> {
     }
 
     await deleteDoc(doc(db, 'departments', id));
+    invalidateCrossModuleCaches();
     await logActivity('DEPARTMENT_DELETED', `Deleted department ${id}`, 'Department', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `departments/${id}`);
@@ -228,6 +245,7 @@ export async function createSubject(data: Omit<Subject, 'id' | 'createdAt'>): Pr
 
   try {
     await setDoc(doc(db, 'subjects', id), subj);
+    invalidateCrossModuleCaches();
     await logActivity('SUBJECT_CREATED', `Added subject ${subj.name} (${subj.code})`, 'Subject', id);
     return subj;
   } catch (err) {
@@ -238,6 +256,7 @@ export async function createSubject(data: Omit<Subject, 'id' | 'createdAt'>): Pr
 export async function updateSubject(id: string, updates: Partial<Subject>): Promise<void> {
   try {
     await updateDoc(doc(db, 'subjects', id), updates);
+    invalidateCrossModuleCaches();
     await logActivity('SUBJECT_UPDATED', `Updated subject ${id}`, 'Subject', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `subjects/${id}`);
@@ -247,6 +266,7 @@ export async function updateSubject(id: string, updates: Partial<Subject>): Prom
 export async function deleteSubject(id: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'subjects', id));
+    invalidateCrossModuleCaches();
     await logActivity('SUBJECT_DELETED', `Deleted subject ${id}`, 'Subject', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `subjects/${id}`);
@@ -437,18 +457,35 @@ export async function createPracticalForm(
       await enrollPaperStudentsInForm(form, allottedStudents);
     }
 
+    invalidateCrossModuleCaches();
     return form;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, 'practicalForms');
   }
 }
 
-export function isPracticalFormMarksLocked(form: Partial<PracticalForm> | null | undefined): boolean {
-  if (!form) return false;
-  return Boolean(form.isMarksLocked === true || form.status === 'closed' || form.marksLockStatus === 'locked');
+export {
+  isPracticalFormSubjectLocked,
+  findSubjectLockEntry,
+  isSubjectAdminUnlocked,
+  hasAnyLockedOrUnlockedSubjects,
+  getLockedSubjectsSummary,
+  resolveSubjectLockKey,
+  type SubjectTargetInput,
+};
+
+export function isPracticalFormMarksLocked(
+  form: Partial<PracticalForm> | null | undefined,
+  subject?: SubjectTargetInput | null
+): boolean {
+  return checkPracticalFormMarksLocked(form, subject);
 }
 
-export async function assertPracticalFormMarksUnlocked(practicalFormId: string): Promise<void> {
+export async function assertPracticalFormMarksUnlocked(
+  practicalFormId: string,
+  subjectOrSubjects?: SubjectTargetInput | SubjectTargetInput[] | null,
+  options?: { requireNoLockedSubjects?: boolean }
+): Promise<void> {
   let snap;
   try {
     snap = await getDoc(doc(db, 'practicalForms', practicalFormId));
@@ -457,18 +494,58 @@ export async function assertPracticalFormMarksUnlocked(practicalFormId: string):
   }
   if (snap && snap.exists()) {
     const formData = snap.data() as PracticalForm;
-    if (isPracticalFormMarksLocked(formData)) {
+    const subjectsList = Array.isArray(subjectOrSubjects)
+      ? subjectOrSubjects.filter(Boolean)
+      : subjectOrSubjects
+      ? [subjectOrSubjects]
+      : [];
+
+    if (subjectsList.length > 0) {
+      for (const subj of subjectsList) {
+        if (checkPracticalFormMarksLocked(formData, subj)) {
+          const label =
+            typeof subj === 'string'
+              ? subj
+              : subj.subjectName || subj.subjectCode || subj.subjectId || 'this subject';
+          throw new Error(
+            `Marks for "${label}" are locked after final submission. Only an authorized Administrator can unlock marks for editing.`
+          );
+        }
+      }
+      return;
+    }
+
+    if (checkPracticalFormMarksLocked(formData)) {
       throw new Error(
         'Marks are permanently locked after final submission. Only an authorized Administrator can unlock marks for editing.'
       );
+    }
+
+    if (options?.requireNoLockedSubjects && hasSubjectLockEntries(formData)) {
+      const hasAnyLocked = Object.values(formData.subjectLocks || {}).some((entry) =>
+        isSubjectEntryLocked(entry)
+      );
+      if (hasAnyLocked) {
+        throw new Error(
+          'One or more subjects in this form are locked after final submission. Select an unlocked subject or have an Administrator unlock the locked subject first.'
+        );
+      }
     }
   }
 }
 
 export async function finalSubmitPracticalForm(
   formId: string,
-  submittedBy = 'Subject Incharge'
-): Promise<{ finalSubmittedAt: string; finalSubmittedBy: string }> {
+  submittedBy = 'Subject Incharge',
+  subjectTarget?: SubjectTargetInput | null
+): Promise<{
+  finalSubmittedAt: string;
+  finalSubmittedBy: string;
+  subjectKey: string;
+  subjectName: string;
+  allLocked: boolean;
+  updatedFields: Partial<PracticalForm>;
+}> {
   const formRef = doc(db, 'practicalForms', formId);
   const now = new Date().toISOString();
   const cleanSubmitter = (submittedBy || 'Subject Incharge').trim();
@@ -480,34 +557,54 @@ export async function finalSubmitPracticalForm(
     }
     const existing = snap.data() as PracticalForm;
 
-    await updateDoc(formRef, {
-      status: 'closed',
-      isMarksLocked: true,
-      marksLockStatus: 'locked',
-      finalSubmittedAt: now,
-      finalSubmittedBy: cleanSubmitter,
-      updatedAt: now,
-    });
+    const { subjectKey, subjectName, allLocked, updates } = computeSubjectFinalSubmitUpdate(
+      existing,
+      cleanSubmitter,
+      subjectTarget,
+      now
+    );
+
+    await updateDoc(formRef, updates);
+
+    invalidateCrossModuleCaches();
 
     await logActivity(
       'FORM_FINAL_SUBMITTED',
-      `Final submitted and permanently locked marks for "${existing.title || formId}" (${existing.subjectName || existing.subjectCode || 'Practical'}) by ${cleanSubmitter}`,
+      `Final submitted and locked marks for subject "${subjectName}" in "${existing.title || formId}" by ${cleanSubmitter}${
+        allLocked ? ' (All assigned subjects locked)' : ' (Other subjects remain open)'
+      }`,
       'PracticalForm',
       formId,
       cleanSubmitter
     );
 
-    return { finalSubmittedAt: now, finalSubmittedBy: cleanSubmitter };
+    return {
+      finalSubmittedAt: now,
+      finalSubmittedBy: cleanSubmitter,
+      subjectKey,
+      subjectName,
+      allLocked,
+      updatedFields: updates,
+    };
   } catch (err: any) {
     if (err?.message === 'Practical examination form not found.') throw err;
     handleFirestoreError(err, OperationType.UPDATE, `practicalForms/${formId}`);
   }
 }
 
+export interface AdminUnlockMarksOptions {
+  reason?: string;
+  subjectKey?: string;
+  subjectId?: string;
+  subjectCode?: string;
+  subjectName?: string;
+  unlockAll?: boolean;
+}
+
 export async function unlockFormMarksAsAdmin(
   formId: string,
   token: string | null | undefined,
-  reason?: string
+  reasonOrOptions?: string | AdminUnlockMarksOptions
 ): Promise<{ success: boolean; form?: PracticalForm; unlockEntry?: any; error?: string }> {
   if (!token) {
     return {
@@ -516,6 +613,11 @@ export async function unlockFormMarksAsAdmin(
     };
   }
 
+  const payload: AdminUnlockMarksOptions =
+    typeof reasonOrOptions === 'string'
+      ? { reason: reasonOrOptions }
+      : reasonOrOptions || {};
+
   try {
     const res = await fetch(`/api/admin/forms/${encodeURIComponent(formId)}/unlock-marks`, {
       method: 'POST',
@@ -523,7 +625,7 @@ export async function unlockFormMarksAsAdmin(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ reason }),
+      body: JSON.stringify(payload),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -532,6 +634,7 @@ export async function unlockFormMarksAsAdmin(
         error: data.message || data.error || 'Failed to unlock marks.',
       };
     }
+    invalidateCrossModuleCaches();
     return {
       success: true,
       form: data.form,
@@ -550,18 +653,50 @@ export async function updatePracticalForm(id: string, updates: Partial<Practical
     const formRef = doc(db, 'practicalForms', id);
     const attemptsUnlock =
       updates.isMarksLocked === false ||
+      updates.isGlobalMarksLocked === false ||
       updates.marksLockStatus === 'unlocked' ||
       updates.marksLockStatus === 'open' ||
-      (updates.status !== undefined && updates.status !== 'closed');
+      (updates.status !== undefined && updates.status !== 'closed') ||
+      updates.subjectLocks !== undefined;
 
     if (attemptsUnlock) {
       const snap = await getDoc(formRef);
       if (snap.exists()) {
         const existing = snap.data() as PracticalForm;
-        if (existing.isMarksLocked === true || existing.marksLockStatus === 'locked') {
+        const existingHasLockedSubject = Object.values(existing.subjectLocks || {}).some((entry) =>
+          isSubjectEntryLocked(entry)
+        );
+        const triesGlobalUnlock =
+          updates.isMarksLocked === false ||
+          updates.isGlobalMarksLocked === false ||
+          updates.marksLockStatus === 'unlocked' ||
+          updates.marksLockStatus === 'open' ||
+          (updates.status !== undefined && updates.status !== 'closed');
+
+        if (
+          triesGlobalUnlock &&
+          (existing.isMarksLocked === true ||
+            existing.isGlobalMarksLocked === true ||
+            existing.marksLockStatus === 'locked' ||
+            existing.status === 'closed')
+        ) {
           throw new Error(
             'Unauthorized: Submitted marks are locked and can only be unlocked by an authenticated Administrator.'
           );
+        }
+
+        if (updates.subjectLocks && (existingHasLockedSubject || existing.isGlobalMarksLocked === true)) {
+          for (const [key, prevEntry] of Object.entries(existing.subjectLocks || {})) {
+            const nextEntry = updates.subjectLocks[key];
+            if (
+              isSubjectEntryLocked(prevEntry) &&
+              (!nextEntry || !isSubjectEntryLocked(nextEntry))
+            ) {
+              throw new Error(
+                'Unauthorized: Submitted subject marks are locked and can only be unlocked by an authenticated Administrator.'
+              );
+            }
+          }
         }
       }
     }
@@ -570,6 +705,7 @@ export async function updatePracticalForm(id: string, updates: Partial<Practical
       ...updates,
       updatedAt: new Date().toISOString(),
     });
+    invalidateCrossModuleCaches();
     await logActivity('PRACTICAL_FORM_UPDATED', `Updated practical form ${id}`, 'PracticalForm', id);
   } catch (err: any) {
     if (err?.message?.startsWith('Unauthorized:')) throw err;
@@ -723,6 +859,8 @@ export async function duplicatePracticalForm(id: string): Promise<PracticalForm>
     lastUnlockedAt: _omitUnlAt,
     lastUnlockedBy: _omitUnlBy,
     unlockHistory: _omitHist,
+    subjectLocks: _omitSubjLocks,
+    isGlobalMarksLocked: _omitGlobalLock,
     ...restExisting
   } = existing;
 
@@ -732,6 +870,7 @@ export async function duplicatePracticalForm(id: string): Promise<PracticalForm>
     status: 'draft',
     isStudentListLocked: false,
     isMarksLocked: false,
+    isGlobalMarksLocked: false,
     marksLockStatus: 'open',
     isActive: true,
   });
@@ -768,6 +907,7 @@ export async function deletePracticalForm(id: string): Promise<void> {
 
     // 2. Delete the practical form document from practicalForms
     await deleteDoc(doc(db, 'practicalForms', id));
+    invalidateCrossModuleCaches();
     await logActivity('PRACTICAL_FORM_DELETED', `Deleted practical examination form ${id}`, 'PracticalForm', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `practicalForms/${id}`);
@@ -789,6 +929,7 @@ export async function deleteAllPracticalForms(formIds?: string[]): Promise<void>
       await batchEnr.commit();
     }
 
+    invalidateCrossModuleCaches();
     await logActivity('ALL_PRACTICAL_FORMS_DELETED', 'Deleted all practical examination forms from system', 'PracticalForm');
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, 'practicalForms/all');
@@ -886,6 +1027,7 @@ export async function createStudent(data: Omit<Student, 'id' | 'createdAt'>): Pr
 
   try {
     await setDoc(doc(db, 'students', id), student, { merge: true });
+    invalidateCrossModuleCaches(['collegeStats']);
     await logActivity('STUDENT_ADDED', `Registered candidate ${student.studentName} (Roll: ${cleanRoll}, Course: ${data.course}, Sem: ${data.semester})`, 'Student', id);
     return student;
   } catch (err) {
@@ -914,6 +1056,7 @@ export async function batchImportStudents(
     }
 
     await batch.commit();
+    invalidateCrossModuleCaches(['collegeStats']);
     await logActivity('STUDENTS_BATCH_IMPORTED', `Imported / updated ${count} student records via Excel/CSV`, 'Student');
     return { added: count, updated: 0 };
   } catch (err) {
@@ -924,6 +1067,7 @@ export async function batchImportStudents(
 export async function updateStudent(id: string, updates: Partial<Student>): Promise<void> {
   try {
     await updateDoc(doc(db, 'students', id), updates);
+    invalidateCrossModuleCaches(['collegeStats']);
     await logActivity('STUDENT_UPDATED', `Updated profile of student ${id}`, 'Student', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `students/${id}`);
@@ -993,6 +1137,7 @@ export async function deleteStudent(id: string): Promise<void> {
       } catch {}
     }
 
+    invalidateCrossModuleCaches();
     await logActivity('STUDENT_DELETED', `Deleted student candidate ${id} (${cleanRoll}) from all active rosters and forms`, 'Student', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `students/${id}`);
@@ -1167,6 +1312,8 @@ export async function enrollPaperStudentsInForm(
       updatedAt: now,
     });
 
+    invalidateCrossModuleCaches();
+
     await logActivity(
       'STUDENTS_ENROLLED_IN_FORM',
       `Auto-enrolled ${count} allotted students into practical form "${practicalForm.title}" (${subjectName || practicalForm.subjectName})`,
@@ -1315,6 +1462,7 @@ export async function enrollStudentsInForm(
     });
 
     await batch.commit();
+    invalidateCrossModuleCaches();
     await logActivity('STUDENTS_ENROLLED_IN_FORM', `Enrolled ${students.length} students into form ${practicalForm.title}`, 'FormEnrollment', practicalForm.id);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'formEnrollments');
@@ -1325,6 +1473,7 @@ export async function removeStudentFromForm(practicalFormId: string, studentId: 
   const enrollmentId = `enr_${practicalFormId}_${studentId}`;
   try {
     await deleteDoc(doc(db, 'formEnrollments', enrollmentId));
+    invalidateCrossModuleCaches();
     await logActivity('STUDENT_REMOVED_FROM_FORM', `Removed student ${studentId} from form ${practicalFormId}`, 'FormEnrollment');
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `formEnrollments/${enrollmentId}`);
@@ -1404,9 +1553,10 @@ export async function saveSingleMark(
   record: Omit<MarksRecord, 'id' | 'updatedAt'>,
   subjectName?: string
 ): Promise<void> {
-  await assertPracticalFormMarksUnlocked(record.practicalFormId);
+  const targetSubj = (subjectName || record.subject || '').trim().toUpperCase();
+  await assertPracticalFormMarksUnlocked(record.practicalFormId, targetSubj || undefined);
 
-  const normSubj = (subjectName || record.subject || '').trim().toUpperCase();
+  const normSubj = targetSubj;
   const sId = record.studentId || (record as any).enrollmentId || record.rollNumber || 'unknown';
   const id = normSubj
     ? `mark_${record.practicalFormId}_${normSubj.replace(/[^a-zA-Z0-9]/g, '_')}_${sId}`
@@ -1422,9 +1572,15 @@ export async function saveSingleMark(
 
   try {
     await setDoc(doc(db, 'marks', id), data, { merge: true });
+    invalidateCrossModuleCaches(['collegeStats', 'practicalMarks']);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `marks/${id}`);
   }
+}
+
+export interface SaveBulkMarksOptions {
+  skipVerifyRead?: boolean;
+  skipActivityLog?: boolean;
 }
 
 export async function saveBulkMarks(
@@ -1441,9 +1597,24 @@ export async function saveBulkMarks(
     subject?: string;
   }>,
   updatedBy = 'Examiner',
-  subjectName?: string
+  subjectName?: string,
+  options?: SaveBulkMarksOptions
 ): Promise<{ savedCount: number; verified: boolean }> {
-  await assertPracticalFormMarksUnlocked(practicalFormId);
+  if (!records || records.length === 0) {
+    return { savedCount: 0, verified: true };
+  }
+
+  const touchedSubjects = Array.from(
+    new Set(
+      [subjectName, ...records.map((r) => r.subject)]
+        .map((s) => (s || '').trim().toUpperCase())
+        .filter(Boolean)
+    )
+  );
+  await assertPracticalFormMarksUnlocked(
+    practicalFormId,
+    touchedSubjects.length > 0 ? touchedSubjects : undefined
+  );
 
   try {
     const batchSize = 400;
@@ -1487,20 +1658,26 @@ export async function saveBulkMarks(
       await batch.commit();
     }
 
-    // Verify marks are persisted in Firestore
-    const verifySnap = await getDocs(
-      query(collection(db, 'marks'), where('practicalFormId', '==', practicalFormId))
-    );
-    const verified = verifySnap.size > 0;
+    let verified = true;
+    if (!options?.skipVerifyRead) {
+      // Bounded 1-doc verification query instead of reading every mark in the form
+      const verifySnap = await getDocs(
+        query(collection(db, 'marks'), where('practicalFormId', '==', practicalFormId), limit(1))
+      );
+      verified = verifySnap.size > 0;
+    }
 
-    await logActivity(
-      'MARKS_BULK_SAVED',
-      `Saved & verified evaluation marks for ${records.length} candidates in form ${practicalFormId}${cleanSubj ? ` (${cleanSubj})` : ''}`,
-      'MarksRecord',
-      practicalFormId,
-      updatedBy
-    );
+    if (!options?.skipActivityLog) {
+      await logActivity(
+        'MARKS_BULK_SAVED',
+        `Saved & verified evaluation marks for ${records.length} candidates in form ${practicalFormId}${cleanSubj ? ` (${cleanSubj})` : ''}`,
+        'MarksRecord',
+        practicalFormId,
+        updatedBy
+      );
+    }
 
+    invalidateCrossModuleCaches(['collegeStats', 'practicalMarks']);
     return { savedCount: totalSaved, verified };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'marks/bulk');
@@ -1528,15 +1705,33 @@ export function subscribeToAllMarks(
   );
 }
 
-export async function resetFormMarks(practicalFormId: string): Promise<void> {
+export async function resetFormMarks(
+  practicalFormId: string,
+  subjectName?: string
+): Promise<void> {
+  const cleanSubj = (subjectName || '').trim().toUpperCase();
+  await assertPracticalFormMarksUnlocked(
+    practicalFormId,
+    cleanSubj || undefined,
+    cleanSubj ? undefined : { requireNoLockedSubjects: true }
+  );
+
   try {
-    const existing = await getFormMarks(practicalFormId);
+    const existing = await getFormMarks(practicalFormId, cleanSubj || undefined);
     const batch = writeBatch(db);
     existing.forEach((m) => {
       batch.delete(doc(db, 'marks', m.id));
     });
     await batch.commit();
-    await logActivity('FORM_MARKS_RESET', `Reset all marks in form ${practicalFormId}`, 'MarksRecord', practicalFormId);
+    invalidateCrossModuleCaches(['collegeStats', 'practicalMarks']);
+    await logActivity(
+      'FORM_MARKS_RESET',
+      cleanSubj
+        ? `Reset marks for subject ${cleanSubj} in form ${practicalFormId}`
+        : `Reset all marks in form ${practicalFormId}`,
+      'MarksRecord',
+      practicalFormId
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `marks/reset/${practicalFormId}`);
   }
@@ -1544,112 +1739,189 @@ export async function resetFormMarks(practicalFormId: string): Promise<void> {
 
 // ==================== DASHBOARD STATS ====================
 
-export async function getCollegeStats(): Promise<CollegeStats> {
-  try {
-    const [depts, subjs, forms, students, marks, papers, assignments, pStudents] = await Promise.all([
-      getDocs(collection(db, 'departments')).catch(() => ({ size: 0, forEach: () => {} })),
-      getDocs(collection(db, 'subjects')).catch(() => ({ size: 0, forEach: () => {} })),
-      getDocs(collection(db, 'practicalForms')).catch(() => ({ size: 0, forEach: () => {} })),
-      getDocs(collection(db, 'students')).catch(() => ({ size: 0, forEach: () => {} })),
-      getDocs(collection(db, 'marks')).catch(() => ({ size: 0, forEach: () => {} })),
-      getDocs(collection(db, 'academicPapers')).catch(() => ({ size: 0, forEach: () => {} })),
-      getDocs(collection(db, 'examinerAssignments')).catch(() => ({ size: 0, forEach: () => {} })),
-      getDocs(collection(db, 'paperStudents')).catch(() => ({ size: 0, forEach: () => {} })),
-    ]);
+export interface GetCollegeStatsOptions {
+  departments?: Department[];
+  subjects?: Subject[];
+  practicalForms?: PracticalForm[];
+  students?: Student[];
+  forceRefresh?: boolean;
+}
 
-    // 1. Total Practical Forms - strictly the count of practicalForms collection
-    const totalPracticalForms = forms.size || 0;
+let statsInFlightPromise: Promise<CollegeStats> | null = null;
+let cachedStats: { value: CollegeStats; timestamp: number } | null = null;
+const STATS_CACHE_TTL_MS = 15000;
 
-    // Active & Closed Forms
-    let activeLinks = 0;
-    let closedForms = 0;
-    const validFormIds = new Set<string>();
+export function invalidateCollegeStatsCache(): void {
+  cachedStats = null;
+}
 
-    forms.forEach((f: any) => {
-      validFormIds.add(f.id);
-      const d = f.data();
-      if (d.status === 'closed') {
-        closedForms++;
-      } else if (d.isActive !== false && d.status !== 'draft') {
-        activeLinks++;
-      }
-    });
+registerCacheInvalidator('collegeStats', invalidateCollegeStatsCache);
 
-    // Also include assignments if any
-    assignments.forEach((a: any) => {
-      validFormIds.add(a.id);
-      const d = a.data();
-      if (d.isLocked || d.status === 'Final Submitted') {
-        closedForms++;
-      } else {
-        activeLinks++;
-      }
-    });
-
-    // 2. Total Students - Unique candidates across students & paperStudents (excluding removed)
-    const uniqueRolls = new Set<string>();
-    students.forEach((s: any) => {
-      const d = s.data();
-      if (d.status !== 'removed') {
-        const roll = (d.rollNumber || s.id).trim().toUpperCase();
-        if (roll) uniqueRolls.add(roll);
-      }
-    });
-    pStudents.forEach((ps: any) => {
-      const d = ps.data();
-      if (d.status !== 'removed') {
-        const roll = (d.rollNumber || ps.id).trim().toUpperCase();
-        if (roll) uniqueRolls.add(roll);
-      }
-    });
-    const totalStudents = uniqueRolls.size;
-
-    // 3. Total Marks Entries & Submitted Marks
-    // Exclude marks belonging to deleted practical forms
-    let totalMarksSubmitted = 0;
-    marks.forEach((m: any) => {
-      const d = m.data();
-      const parentFormId = d.practicalFormId || d.assignmentId;
-      if (parentFormId && !validFormIds.has(parentFormId)) {
-        return; // Exclude deleted forms
-      }
-      if (d.isPresent === false || (d.marksObtained !== null && d.marksObtained !== undefined)) {
-        totalMarksSubmitted++;
-      }
-    });
-
-    // 4. Pending Marks Entries
-    let totalEnrolledInActiveForms = 0;
-    forms.forEach((f: any) => {
-      const d = f.data();
-      totalEnrolledInActiveForms += Number(d.studentCount || 0);
-    });
-
-    const pendingMarksEntries = totalPracticalForms === 0 ? 0 : Math.max(0, totalEnrolledInActiveForms - totalMarksSubmitted);
-
-    return {
-      totalDepartments: depts.size || 0,
-      totalSubjects: subjs.size || 0,
-      totalPracticalForms,
-      totalStudents,
-      totalMarksSubmitted,
-      pendingMarksEntries,
-      activeFormLinks: activeLinks,
-      closedForms,
-    };
-  } catch (err) {
-    console.warn('Could not compute stats:', err);
-    return {
-      totalDepartments: 0,
-      totalSubjects: 0,
-      totalPracticalForms: 0,
-      totalStudents: 0,
-      totalMarksSubmitted: 0,
-      pendingMarksEntries: 0,
-      activeFormLinks: 0,
-      closedForms: 0,
-    };
+export async function getCollegeStats(options?: GetCollegeStatsOptions): Promise<CollegeStats> {
+  const now = Date.now();
+  if (!options?.forceRefresh && cachedStats && now - cachedStats.timestamp < STATS_CACHE_TTL_MS) {
+    return cachedStats.value;
   }
+  if (!options?.forceRefresh && statsInFlightPromise) {
+    return statsInFlightPromise;
+  }
+
+  const run = async (): Promise<CollegeStats> => {
+    try {
+      const emptySnap = { size: 0, forEach: () => {} };
+      const [
+        deptsSnap,
+        subjsSnap,
+        formsSnap,
+        studentsSnap,
+        marksSnap,
+        assignmentsSnap,
+        pStudentsSnap,
+      ] = await Promise.all([
+        options?.departments
+          ? Promise.resolve(null)
+          : getDocs(collection(db, 'departments')).catch(() => emptySnap),
+        options?.subjects
+          ? Promise.resolve(null)
+          : getDocs(collection(db, 'subjects')).catch(() => emptySnap),
+        options?.practicalForms
+          ? Promise.resolve(null)
+          : getDocs(collection(db, 'practicalForms')).catch(() => emptySnap),
+        options?.students
+          ? Promise.resolve(null)
+          : getDocs(collection(db, 'students')).catch(() => emptySnap),
+        getDocs(collection(db, 'marks')).catch(() => emptySnap),
+        getDocs(collection(db, 'examinerAssignments')).catch(() => emptySnap),
+        getDocs(collection(db, 'paperStudents')).catch(() => emptySnap),
+      ]);
+
+      const totalDepartments = options?.departments
+        ? options.departments.length
+        : (deptsSnap?.size || 0);
+      const totalSubjects = options?.subjects
+        ? options.subjects.length
+        : (subjsSnap?.size || 0);
+
+      // 1. Total Practical Forms & Active / Closed Forms
+      let totalPracticalForms = 0;
+      let activeLinks = 0;
+      let closedForms = 0;
+      let totalEnrolledInActiveForms = 0;
+      const validFormIds = new Set<string>();
+
+      if (options?.practicalForms) {
+        totalPracticalForms = options.practicalForms.length;
+        options.practicalForms.forEach((d) => {
+          validFormIds.add(d.id);
+          if (d.status === 'closed') {
+            closedForms++;
+          } else if (d.isActive !== false && d.status !== 'draft') {
+            activeLinks++;
+          }
+          totalEnrolledInActiveForms += Number(d.studentCount || 0);
+        });
+      } else if (formsSnap) {
+        totalPracticalForms = formsSnap.size || 0;
+        formsSnap.forEach((f: any) => {
+          validFormIds.add(f.id);
+          const d = f.data();
+          if (d.status === 'closed') {
+            closedForms++;
+          } else if (d.isActive !== false && d.status !== 'draft') {
+            activeLinks++;
+          }
+          totalEnrolledInActiveForms += Number(d.studentCount || 0);
+        });
+      }
+
+      // Also include assignments if any
+      assignmentsSnap.forEach((a: any) => {
+        validFormIds.add(a.id);
+        const d = a.data();
+        if (d.isLocked || d.status === 'Final Submitted') {
+          closedForms++;
+        } else {
+          activeLinks++;
+        }
+      });
+
+      // 2. Total Students - Unique candidates across students & paperStudents (excluding removed)
+      const uniqueRolls = new Set<string>();
+      if (options?.students) {
+        options.students.forEach((d) => {
+          if ((d as any).status !== 'removed') {
+            const roll = (d.rollNumber || d.id).trim().toUpperCase();
+            if (roll) uniqueRolls.add(roll);
+          }
+        });
+      } else if (studentsSnap) {
+        studentsSnap.forEach((s: any) => {
+          const d = s.data();
+          if (d.status !== 'removed') {
+            const roll = (d.rollNumber || s.id).trim().toUpperCase();
+            if (roll) uniqueRolls.add(roll);
+          }
+        });
+      }
+
+      pStudentsSnap.forEach((ps: any) => {
+        const d = ps.data();
+        if (d.status !== 'removed') {
+          const roll = (d.rollNumber || ps.id).trim().toUpperCase();
+          if (roll) uniqueRolls.add(roll);
+        }
+      });
+      const totalStudents = uniqueRolls.size;
+
+      // 3. Total Marks Entries & Submitted Marks
+      // Exclude marks belonging to deleted practical forms
+      let totalMarksSubmitted = 0;
+      marksSnap.forEach((m: any) => {
+        const d = m.data();
+        const parentFormId = d.practicalFormId || d.assignmentId;
+        if (parentFormId && !validFormIds.has(parentFormId)) {
+          return; // Exclude deleted forms
+        }
+        if (d.isPresent === false || (d.marksObtained !== null && d.marksObtained !== undefined)) {
+          totalMarksSubmitted++;
+        }
+      });
+
+      // 4. Pending Marks Entries
+      const pendingMarksEntries =
+        totalPracticalForms === 0 ? 0 : Math.max(0, totalEnrolledInActiveForms - totalMarksSubmitted);
+
+      const result: CollegeStats = {
+        totalDepartments,
+        totalSubjects,
+        totalPracticalForms,
+        totalStudents,
+        totalMarksSubmitted,
+        pendingMarksEntries,
+        activeFormLinks: activeLinks,
+        closedForms,
+      };
+      cachedStats = { value: result, timestamp: Date.now() };
+      return result;
+    } catch (err) {
+      console.warn('Could not compute stats:', err);
+      return {
+        totalDepartments: 0,
+        totalSubjects: 0,
+        totalPracticalForms: 0,
+        totalStudents: 0,
+        totalMarksSubmitted: 0,
+        pendingMarksEntries: 0,
+        activeFormLinks: 0,
+        closedForms: 0,
+      };
+    }
+  };
+
+  statsInFlightPromise = run().finally(() => {
+    statsInFlightPromise = null;
+  });
+  return statsInFlightPromise;
 }
 
 // ==================== SEED INITIAL COLLEGE ARCHITECTURE ====================
@@ -1870,6 +2142,7 @@ export async function createAcademicSession(sessionName: string): Promise<Academ
 
   try {
     await setDoc(doc(db, 'academicSessions', id), sess);
+    invalidateCrossModuleCaches(['practicalMarks', 'memoSelection']);
     await logActivity('SESSION_CREATED', `Added academic session ${clean}`, 'AcademicSession', id);
     return sess;
   } catch (err) {
@@ -1883,6 +2156,7 @@ export async function updateAcademicSession(id: string, updates: Partial<Academi
       ...updates,
       updatedAt: new Date().toISOString(),
     });
+    invalidateCrossModuleCaches(['practicalMarks', 'memoSelection']);
     await logActivity('SESSION_UPDATED', `Updated session ${id}`, 'AcademicSession', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `academicSessions/${id}`);
@@ -1892,6 +2166,7 @@ export async function updateAcademicSession(id: string, updates: Partial<Academi
 export async function deleteAcademicSession(id: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'academicSessions', id));
+    invalidateCrossModuleCaches(['practicalMarks', 'memoSelection']);
     await logActivity('SESSION_DELETED', `Deleted academic session ${id}`, 'AcademicSession', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `academicSessions/${id}`);
@@ -1966,6 +2241,7 @@ export async function createAcademicSemester(
 
   try {
     await setDoc(doc(db, 'academicSemesters', id), sem);
+    invalidateCrossModuleCaches(['practicalMarks', 'memoSelection']);
     await logActivity('SEMESTER_CREATED', `Added academic semester ${clean}`, 'AcademicSemester', id);
     return sem;
   } catch (err) {
@@ -1982,6 +2258,7 @@ export async function updateAcademicSemester(
       ...updates,
       updatedAt: new Date().toISOString(),
     });
+    invalidateCrossModuleCaches(['practicalMarks', 'memoSelection']);
     await logActivity('SEMESTER_UPDATED', `Updated semester ${id}`, 'AcademicSemester', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `academicSemesters/${id}`);
@@ -1991,6 +2268,7 @@ export async function updateAcademicSemester(
 export async function deleteAcademicSemester(id: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'academicSemesters', id));
+    invalidateCrossModuleCaches(['practicalMarks', 'memoSelection']);
     await logActivity('SEMESTER_DELETED', `Deleted academic semester ${id}`, 'AcademicSemester', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `academicSemesters/${id}`);
@@ -2063,6 +2341,7 @@ export async function createPracticalSubject(name: string, code?: string): Promi
 
   try {
     await setDoc(doc(db, 'practicalSubjects', id), subj);
+    invalidateCrossModuleCaches(['memoSelection']);
     await logActivity('PRACTICAL_SUBJECT_CREATED', `Added practical subject ${cleanName}`, 'PracticalSubject', id);
     return subj;
   } catch (err) {
@@ -2077,6 +2356,7 @@ export async function updatePracticalSubject(id: string, updates: Partial<Practi
       finalUpdates.name = updates.name.trim().toUpperCase();
     }
     await updateDoc(doc(db, 'practicalSubjects', id), finalUpdates);
+    invalidateCrossModuleCaches(['memoSelection']);
     await logActivity('PRACTICAL_SUBJECT_UPDATED', `Updated practical subject ${id}`, 'PracticalSubject', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `practicalSubjects/${id}`);
@@ -2086,6 +2366,7 @@ export async function updatePracticalSubject(id: string, updates: Partial<Practi
 export async function deletePracticalSubject(id: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'practicalSubjects', id));
+    invalidateCrossModuleCaches(['memoSelection']);
     await logActivity('PRACTICAL_SUBJECT_DELETED', `Deleted practical subject ${id}`, 'PracticalSubject', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `practicalSubjects/${id}`);
@@ -2318,6 +2599,7 @@ export async function batchImportPaperStudents(
     }
 
     await batch.commit();
+    invalidateCrossModuleCaches();
     await logActivity(
       'PAPER_STUDENTS_IMPORTED',
       `Imported ${count} student records across ${Object.keys(groupedBySubject).length} practical subjects for paper`,
@@ -2406,6 +2688,7 @@ export async function deletePaperStudent(id: string): Promise<void> {
       } catch {}
     }
 
+    invalidateCrossModuleCaches();
     await logActivity('PAPER_STUDENT_DELETED', `Deleted candidate ${id} (${cleanRoll}) from all active rosters`, 'PaperStudent', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `paperStudents/${id}`);
@@ -2482,6 +2765,7 @@ export async function saveExaminerAssignment(
 
   try {
     await setDoc(doc(db, 'examinerAssignments', id), assignment, { merge: true });
+    invalidateCrossModuleCaches(['collegeStats', 'practicalMarks']);
     await logActivity(
       isNew ? 'EXAMINER_ASSIGNMENT_CREATED' : 'EXAMINER_ASSIGNMENT_UPDATED',
       `Configured assignment for ${assignment.paperName} (${assignment.subjectName}) - Examiner: ${assignment.examinerName}`,
@@ -2497,6 +2781,7 @@ export async function saveExaminerAssignment(
 export async function deleteExaminerAssignment(id: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'examinerAssignments', id));
+    invalidateCrossModuleCaches(['collegeStats', 'practicalMarks']);
     await logActivity('EXAMINER_ASSIGNMENT_DELETED', `Deleted assignment ${id}`, 'ExaminerAssignment', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `examinerAssignments/${id}`);
@@ -2526,6 +2811,7 @@ export async function reopenExaminerAssignment(assignmentId: string, reopenedBy 
       reopenedBy,
       updatedAt: new Date().toISOString(),
     });
+    invalidateCrossModuleCaches(['collegeStats', 'practicalMarks']);
     await logActivity('ASSIGNMENT_REOPENED', `Admin reopened assignment ${assignmentId} for marks revision`, 'ExaminerAssignment', assignmentId, reopenedBy);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `examinerAssignments/${assignmentId}`);
@@ -2541,6 +2827,7 @@ export async function finalSubmitExaminerAssignment(assignmentId: string, examin
       submittedBy: examinerName,
       updatedAt: new Date().toISOString(),
     });
+    invalidateCrossModuleCaches(['collegeStats', 'practicalMarks']);
     await logActivity('ASSIGNMENT_FINAL_SUBMITTED', `Examiner ${examinerName} finalized and locked marks submission for ${assignmentId}`, 'ExaminerAssignment', assignmentId, examinerName);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `examinerAssignments/${assignmentId}`);
@@ -2561,6 +2848,17 @@ export async function getAssignmentMarks(assignmentId: string): Promise<Assignme
   }
 }
 
+export interface SaveAssignmentMarksOptions {
+  skipVerifyRead?: boolean;
+  skipActivityLog?: boolean;
+  statsOverride?: {
+    totalStudents: number;
+    evaluatedCount: number;
+    absentCount: number;
+    pendingCount: number;
+  };
+}
+
 export async function saveAssignmentMarks(
   assignment: ExaminerAssignment,
   records: Array<{
@@ -2572,8 +2870,13 @@ export async function saveAssignmentMarks(
     isPresent: boolean;
     remarks?: string;
   }>,
-  updatedBy = 'Examiner'
+  updatedBy = 'Examiner',
+  options?: SaveAssignmentMarksOptions
 ): Promise<{ savedCount: number; verified: boolean }> {
+  if (!records || records.length === 0) {
+    return { savedCount: 0, verified: true };
+  }
+
   let liveSnap;
   try {
     liveSnap = await getDoc(doc(db, 'examinerAssignments', assignment.id));
@@ -2590,72 +2893,91 @@ export async function saveAssignmentMarks(
   }
 
   try {
-    const batch = writeBatch(db);
     const now = new Date().toISOString();
+    const batchSize = 400;
 
-    let evaluatedCount = 0;
-    let absentCount = 0;
-    let pendingCount = 0;
+    let recEvaluated = 0;
+    let recAbsent = 0;
+    let recPending = 0;
 
-    records.forEach((r) => {
-      const sId = r.studentId.trim().replace(/[^a-zA-Z0-9]/g, '_');
-      const id = `mark_${assignment.id}_${sId}`;
-      const resStatus = calculateResultStatus(r.marksObtained, r.isPresent, assignment.minMarks);
+    for (let i = 0; i < records.length; i += batchSize) {
+      const chunk = records.slice(i, i + batchSize);
+      const batch = writeBatch(db);
+      const isLastChunk = i + batchSize >= records.length;
 
-      if (!r.isPresent) absentCount++;
-      else if (r.marksObtained !== null && r.marksObtained !== undefined) evaluatedCount++;
-      else pendingCount++;
+      chunk.forEach((r) => {
+        const sId = r.studentId.trim().replace(/[^a-zA-Z0-9]/g, '_');
+        const id = `mark_${assignment.id}_${sId}`;
+        const resStatus = calculateResultStatus(r.marksObtained, r.isPresent, assignment.minMarks);
 
-      const markData = {
-        id,
-        assignmentId: assignment.id,
-        practicalFormId: assignment.paperId || assignment.id,
-        studentId: r.studentId,
-        rollNumber: r.rollNumber.trim().toUpperCase(),
-        studentName: r.studentName.trim(),
-        subject: r.subject.trim().toUpperCase(),
-        marksObtained: r.isPresent ? r.marksObtained : null,
-        isPresent: r.isPresent,
-        remarks: r.remarks || '',
-        resultStatus: resStatus,
-        updatedAt: now,
-        updatedBy,
-      };
+        if (!r.isPresent) recAbsent++;
+        else if (r.marksObtained !== null && r.marksObtained !== undefined) recEvaluated++;
+        else recPending++;
 
-      batch.set(doc(db, 'marks', id), markData, { merge: true });
-    });
+        const markData = {
+          id,
+          assignmentId: assignment.id,
+          practicalFormId: assignment.paperId || assignment.id,
+          studentId: r.studentId,
+          rollNumber: r.rollNumber.trim().toUpperCase(),
+          studentName: r.studentName.trim(),
+          subject: r.subject.trim().toUpperCase(),
+          marksObtained: r.isPresent ? r.marksObtained : null,
+          isPresent: r.isPresent,
+          remarks: r.remarks || '',
+          resultStatus: resStatus,
+          updatedAt: now,
+          updatedBy,
+        };
 
-    // Update assignment stats & progress status atomically
-    let newStatus: AssignmentStatus = 'Draft Saved';
-    if (evaluatedCount + absentCount === 0) newStatus = 'Not Started';
-    else if (pendingCount > 0) newStatus = 'In Progress';
-    else if (pendingCount === 0 && records.length > 0) newStatus = 'Ready to Submit';
+        batch.set(doc(db, 'marks', id), markData, { merge: true });
+      });
 
-    batch.update(doc(db, 'examinerAssignments', assignment.id), {
-      totalStudents: records.length,
-      evaluatedCount,
-      absentCount,
-      pendingCount,
-      status: assignment.isLocked ? 'Final Submitted' : newStatus,
-      updatedAt: now,
-    });
+      if (isLastChunk) {
+        const totalStudents = options?.statsOverride?.totalStudents ?? records.length;
+        const evaluatedCount = options?.statsOverride?.evaluatedCount ?? recEvaluated;
+        const absentCount = options?.statsOverride?.absentCount ?? recAbsent;
+        const pendingCount = options?.statsOverride?.pendingCount ?? recPending;
 
-    await batch.commit();
+        // Update assignment stats & progress status atomically
+        let newStatus: AssignmentStatus = 'Draft Saved';
+        if (evaluatedCount + absentCount === 0) newStatus = 'Not Started';
+        else if (pendingCount > 0) newStatus = 'In Progress';
+        else if (pendingCount === 0 && totalStudents > 0) newStatus = 'Ready to Submit';
 
-    // Verify marks in Firestore
-    const verifySnap = await getDocs(
-      query(collection(db, 'marks'), where('assignmentId', '==', assignment.id))
-    );
-    const verified = verifySnap.size > 0;
+        batch.update(doc(db, 'examinerAssignments', assignment.id), {
+          totalStudents,
+          evaluatedCount,
+          absentCount,
+          pendingCount,
+          status: assignment.isLocked ? 'Final Submitted' : newStatus,
+          updatedAt: now,
+        });
+      }
 
-    await logActivity(
-      'ASSIGNMENT_MARKS_SAVED',
-      `Saved & verified marks for ${records.length} candidates in assignment ${assignment.id}`,
-      'AssignmentMarkRecord',
-      assignment.id,
-      updatedBy
-    );
+      await batch.commit();
+    }
 
+    let verified = true;
+    if (!options?.skipVerifyRead) {
+      // Bounded 1-doc verification query instead of reading every mark in the assignment
+      const verifySnap = await getDocs(
+        query(collection(db, 'marks'), where('assignmentId', '==', assignment.id), limit(1))
+      );
+      verified = verifySnap.size > 0;
+    }
+
+    if (!options?.skipActivityLog) {
+      await logActivity(
+        'ASSIGNMENT_MARKS_SAVED',
+        `Saved & verified marks for ${records.length} candidates in assignment ${assignment.id}`,
+        'AssignmentMarkRecord',
+        assignment.id,
+        updatedBy
+      );
+    }
+
+    invalidateCrossModuleCaches(['collegeStats', 'practicalMarks']);
     return { savedCount: records.length, verified };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, 'marks/assignment');

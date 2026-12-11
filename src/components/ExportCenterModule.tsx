@@ -59,9 +59,17 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
   const [loading, setLoading] = useState(true);
   const [downloading, setDownloading] = useState(false);
 
+  const formsSignature = React.useMemo(
+    () =>
+      forms
+        .map((f) => `${f.id}:${f.updatedAt || ''}:${f.status}:${f.studentCount || 0}`)
+        .join('|'),
+    [forms]
+  );
+
   useEffect(() => {
     loadAllRecords();
-  }, [forms]);
+  }, [formsSignature]);
 
   const loadAllRecords = async () => {
     try {

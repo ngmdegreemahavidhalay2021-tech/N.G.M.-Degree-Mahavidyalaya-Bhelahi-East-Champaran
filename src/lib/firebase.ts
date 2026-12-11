@@ -122,7 +122,7 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Connection test on boot as required by skill
+// Exported for on-demand connection checks without incurring a server read on every page load
 export async function testConnection(): Promise<boolean> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -134,6 +134,3 @@ export async function testConnection(): Promise<boolean> {
     return false;
   }
 }
-
-// Auto test
-testConnection();

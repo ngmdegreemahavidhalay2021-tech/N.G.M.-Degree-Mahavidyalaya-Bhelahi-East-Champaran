@@ -36,7 +36,6 @@ import {
   fetchPracticalMarksFmConfigs,
   mapCategoryToDisplay,
   PracticalMarksDatabaseSnapshot,
-  subscribeToPracticalMarksUpdates,
   updatePracticalMarksFmConfig,
 } from '../services/practicalMarksGeneratorService';
 import {
@@ -106,12 +105,12 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
 
   const effectiveFullMarks = parsedFullMarks ?? DEFAULT_FULL_MARKS;
 
-  const loadSnapshot = useCallback(async (isInitial = false) => {
+  const loadSnapshot = useCallback(async (isInitial = false, forceRefresh = false) => {
     try {
       if (isInitial) setLoadingDb(true);
       else setRefreshingDb(true);
 
-      const snap = await fetchPracticalMarksDatabaseSnapshot();
+      const snap = await fetchPracticalMarksDatabaseSnapshot(forceRefresh);
       setSnapshot(snap);
 
       if (isInitial && snap.sessions.length > 0) {
@@ -159,21 +158,8 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
   }, []);
 
   useEffect(() => {
-    loadSnapshot(true);
+    loadSnapshot(true, false);
     loadFmConfigs(true);
-
-    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-    const unsub = subscribeToPracticalMarksUpdates(() => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        loadSnapshot(false);
-      }, 600);
-    });
-
-    return () => {
-      if (debounceTimer) clearTimeout(debounceTimer);
-      unsub();
-    };
   }, [loadSnapshot, loadFmConfigs]);
 
   // Dynamic Examination Types from actual saved Practical Marks records (no hardcoded options)
@@ -651,7 +637,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
 
           <button
             type="button"
-            onClick={() => loadSnapshot(false)}
+            onClick={() => loadSnapshot(false, true)}
             disabled={loadingDb || refreshingDb}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer disabled:opacity-50"
           >

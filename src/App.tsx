@@ -66,14 +66,11 @@ import {
   getPracticalForms,
   getStudents,
   getCollegeStats,
+  invalidateCollegeStatsCache,
   seedInitialCollegeData,
   logActivity,
   getAppearanceSettings,
-  subscribeToDepartments,
-  subscribeToSubjects,
   subscribeToPracticalForms,
-  subscribeToStudents,
-  subscribeToAllMarks,
 } from './services/collegeService';
 import { fetchBootstrapStatus } from './services/examService';
 import {
@@ -195,58 +192,64 @@ export default function App() {
     initSystem(Boolean(selectionToken || token));
   }, []);
 
-  // Real-time Firestore synchronization across all admin screens & tabs (only when authenticated)
+  const lastStatsLoadedAtRef = React.useRef<number>(0);
+
+  // Lightweight live sync for practicalForms metadata only (small collection; avoids heavy full-collection listeners)
   useEffect(() => {
     if (!admin || publicFormToken || publicSelectionToken) return;
 
-    const unsubs: Array<() => void> = [];
     const onSubError = (err: any) => {
       console.warn('Firestore real-time listener notice:', err?.message || err);
     };
 
-    const unsubDepts = subscribeToDepartments((liveDepts) => {
-      setDepartments(liveDepts);
-    }, onSubError);
-    unsubs.push(unsubDepts);
-
-    const unsubSubjs = subscribeToSubjects((liveSubjs) => {
-      setSubjects(liveSubjs);
-    }, undefined, onSubError);
-    unsubs.push(unsubSubjs);
+    let prevFormsSnapshot: PracticalForm[] | null = null;
+    const countFormMetrics = (list: PracticalForm[]) => {
+      let activeLinks = 0;
+      let closedForms = 0;
+      let totalEnrolled = 0;
+      list.forEach((f) => {
+        if (f.status === 'closed') closedForms++;
+        else if (f.isActive !== false && f.status !== 'draft') activeLinks++;
+        totalEnrolled += Number(f.studentCount || 0);
+      });
+      return { total: list.length, activeLinks, closedForms, totalEnrolled };
+    };
 
     const unsubForms = subscribeToPracticalForms((liveForms) => {
       setForms(liveForms);
-      getCollegeStats()
-        .then((st) => {
-          if (st) setStats(st);
-        })
-        .catch(() => {});
-    }, onSubError);
-    unsubs.push(unsubForms);
+      const prevSnapshot = prevFormsSnapshot;
+      prevFormsSnapshot = liveForms;
+      // Initial snapshot mirrors loadCollegeDatabase(); only apply deltas on subsequent live changes
+      if (!prevSnapshot) return;
 
-    const unsubStudents = subscribeToStudents((liveStudents) => {
-      setStudents(liveStudents);
-      getCollegeStats()
-        .then((st) => {
-          if (st) setStats(st);
-        })
-        .catch(() => {});
-    }, undefined, onSubError);
-    unsubs.push(unsubStudents);
-
-    const unsubMarks = subscribeToAllMarks(() => {
-      getCollegeStats()
-        .then((st) => {
-          if (st) setStats(st);
-        })
-        .catch(() => {});
+      const prevM = countFormMetrics(prevSnapshot);
+      const nextM = countFormMetrics(liveForms);
+      setStats((prev) => ({
+        ...prev,
+        totalPracticalForms: liveForms.length,
+        activeFormLinks: Math.max(0, prev.activeFormLinks + (nextM.activeLinks - prevM.activeLinks)),
+        closedForms: Math.max(0, prev.closedForms + (nextM.closedForms - prevM.closedForms)),
+        pendingMarksEntries:
+          liveForms.length === 0
+            ? 0
+            : Math.max(0, prev.pendingMarksEntries + (nextM.totalEnrolled - prevM.totalEnrolled)),
+      }));
     }, onSubError);
-    unsubs.push(unsubMarks);
 
     return () => {
-      unsubs.forEach((u) => u());
+      unsubForms();
     };
   }, [admin, publicFormToken, publicSelectionToken]);
+
+  // Refresh overview statistics gracefully when returning to Dashboard Overview after > 45s
+  useEffect(() => {
+    if (!admin || publicFormToken || publicSelectionToken) return;
+    if (activeModule !== 'overview') return;
+    const now = Date.now();
+    if (lastStatsLoadedAtRef.current > 0 && now - lastStatsLoadedAtRef.current > 45000) {
+      loadCollegeDatabase({ statsOnly: true, forceStatsRefresh: true });
+    }
+  }, [activeModule, admin, publicFormToken, publicSelectionToken]);
 
   const initSystem = async (isStaffRoute = detectPortalScopeFromUrl() === 'staff') => {
     try {
@@ -314,9 +317,31 @@ export default function App() {
     }
   };
 
-  const loadCollegeDatabase = async () => {
+  const loadCollegeDatabase = async (options?: {
+    statsOnly?: boolean;
+    forceStatsRefresh?: boolean;
+  }) => {
     try {
-      const [d, s, f, st, stt] = await Promise.all([
+      if (options?.statsOnly) {
+        invalidateCollegeStatsCache();
+        const stt = await getCollegeStats({
+          departments,
+          subjects,
+          practicalForms: forms,
+          students,
+          forceRefresh: true,
+        }).catch((err) => {
+          console.warn('Stats fetch warning:', err);
+          return null;
+        });
+        if (stt) {
+          lastStatsLoadedAtRef.current = Date.now();
+          setStats(stt);
+        }
+        return;
+      }
+
+      const [d, s, f, st] = await Promise.all([
         getDepartments().catch((err) => {
           console.warn('Departments fetch warning:', err);
           return [];
@@ -333,16 +358,33 @@ export default function App() {
           console.warn('Students fetch warning:', err);
           return [];
         }),
-        getCollegeStats().catch((err) => {
-          console.warn('Stats fetch warning:', err);
-          return null;
-        }),
       ]);
-      setDepartments(d || []);
-      setSubjects(s || []);
-      setForms(f || []);
-      setStudents(st || []);
+
+      const nextDepts = d || [];
+      const nextSubjs = s || [];
+      const nextForms = f || [];
+      const nextStudents = st || [];
+
+      setDepartments(nextDepts);
+      setSubjects(nextSubjs);
+      setForms(nextForms);
+      setStudents(nextStudents);
+
+      if (options?.forceStatsRefresh) {
+        invalidateCollegeStatsCache();
+      }
+      const stt = await getCollegeStats({
+        departments: nextDepts,
+        subjects: nextSubjs,
+        practicalForms: nextForms,
+        students: nextStudents,
+        forceRefresh: options?.forceStatsRefresh ?? true,
+      }).catch((err) => {
+        console.warn('Stats fetch warning:', err);
+        return null;
+      });
       if (stt) {
+        lastStatsLoadedAtRef.current = Date.now();
         setStats(stt);
       }
     } catch (err) {
@@ -777,7 +819,7 @@ export default function App() {
               departments={departments}
               selectedFormId={selectedFormForMarks}
               admin={admin}
-              onRefresh={loadCollegeDatabase}
+              onRefresh={() => loadCollegeDatabase({ statsOnly: true, forceStatsRefresh: true })}
             />
           )}
 

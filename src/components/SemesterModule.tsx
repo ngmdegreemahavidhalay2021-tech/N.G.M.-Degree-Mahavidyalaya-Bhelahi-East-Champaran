@@ -18,7 +18,6 @@ import {
   createAcademicSemester,
   updateAcademicSemester,
   deleteAcademicSemester,
-  subscribeToAcademicSemesters,
 } from '../services/collegeService';
 
 export const SemesterModule: React.FC = () => {
@@ -36,23 +35,24 @@ export const SemesterModule: React.FC = () => {
   const [editName, setEditName] = useState('');
   const [editOrder, setEditOrder] = useState<number>(1);
 
-  useEffect(() => {
-    setLoading(true);
-    const unsubscribe = subscribeToAcademicSemesters(
-      (list) => {
-        setSemesters(list || []);
-        if (list && list.length > 0) {
-          setNewOrder(list.length + 1);
-        }
-        setLoading(false);
-      },
-      (err) => {
-        console.warn('Real-time semesters error:', err);
-        setErrorMessage('Failed to load semesters.');
-        setLoading(false);
+  const loadSemesters = async () => {
+    try {
+      setLoading(true);
+      const list = await getAcademicSemesters();
+      setSemesters(list || []);
+      if (list && list.length > 0) {
+        setNewOrder(list.length + 1);
       }
-    );
-    return () => unsubscribe();
+    } catch (err) {
+      console.warn('Semesters load error:', err);
+      setErrorMessage('Failed to load semesters.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadSemesters();
   }, []);
 
   const handleAddSemester = async (e: React.FormEvent) => {
@@ -77,6 +77,7 @@ export const SemesterModule: React.FC = () => {
       setSuccessMessage(`Semester "${clean}" added successfully!`);
       setNewSemesterName('');
       setShowAddModal(false);
+      await loadSemesters();
     } catch (err: any) {
       setErrorMessage(err.message || 'Error creating semester.');
     } finally {
@@ -90,6 +91,7 @@ export const SemesterModule: React.FC = () => {
       setSuccessMessage(
         `${semester.semesterName} is now ${!semester.isActive ? 'Active' : 'Inactive'}.`
       );
+      await loadSemesters();
     } catch (err: any) {
       setErrorMessage('Failed to update semester status.');
     }
@@ -115,6 +117,7 @@ export const SemesterModule: React.FC = () => {
       });
       setSuccessMessage(`Semester updated to "${clean}" successfully.`);
       setEditingSemester(null);
+      await loadSemesters();
     } catch (err: any) {
       setErrorMessage('Failed to update semester.');
     } finally {
@@ -130,6 +133,7 @@ export const SemesterModule: React.FC = () => {
     try {
       await deleteAcademicSemester(semester.id);
       setSuccessMessage(`Semester "${semester.semesterName}" deleted.`);
+      await loadSemesters();
     } catch (err: any) {
       setErrorMessage('Failed to delete semester.');
     }

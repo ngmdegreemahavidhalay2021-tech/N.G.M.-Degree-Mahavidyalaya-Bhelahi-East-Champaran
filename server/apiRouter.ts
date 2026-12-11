@@ -917,23 +917,42 @@ apiRouter.post(
       }
 
       const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
-      const { form, unlockEntry } = await unlockPracticalFormMarksServer(formId, {
-        uid: admin.uid,
-        username: admin.username,
-        reason,
-      });
+      const subjectKey = typeof req.body?.subjectKey === 'string' ? req.body.subjectKey : undefined;
+      const subjectId = typeof req.body?.subjectId === 'string' ? req.body.subjectId : undefined;
+      const subjectCode = typeof req.body?.subjectCode === 'string' ? req.body.subjectCode : undefined;
+      const subjectName = typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined;
+      const unlockAll = req.body?.unlockAll === true;
+
+      const { form, unlockEntry, unlockScope, targetSubjectName } =
+        await unlockPracticalFormMarksServer(formId, {
+          uid: admin.uid,
+          username: admin.username,
+          reason,
+          subjectKey,
+          subjectId,
+          subjectCode,
+          subjectName,
+          unlockAll,
+        });
 
       logAudit(
         'MARKS_UNLOCKED_BY_ADMIN',
         admin.username,
-        `Unlocked marks editing for form "${form.title || formId}" (${formId}).`
+        unlockScope === 'subject' && targetSubjectName
+          ? `Unlocked marks editing for subject "${targetSubjectName}" in form "${form.title || formId}" (${formId}).`
+          : `Unlocked marks editing for form "${form.title || formId}" (${formId}).`
       );
 
       return res.json({
         success: true,
-        message: 'Marks unlocked successfully for editing.',
+        message:
+          unlockScope === 'subject' && targetSubjectName
+            ? `Marks unlocked successfully for ${targetSubjectName}.`
+            : 'Marks unlocked successfully for editing.',
         form,
         unlockEntry,
+        unlockScope,
+        targetSubjectName,
       });
     } catch (err: any) {
       const statusCode = err?.message?.includes('not found') ? 404 : 500;

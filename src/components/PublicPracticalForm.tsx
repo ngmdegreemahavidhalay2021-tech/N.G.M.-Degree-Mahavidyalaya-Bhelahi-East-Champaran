@@ -39,6 +39,9 @@ import {
   finalSubmitExaminerAssignment,
   finalSubmitPracticalForm,
   isPracticalFormMarksLocked,
+  isPracticalFormSubjectLocked,
+  findSubjectLockEntry,
+  isSubjectAdminUnlocked,
   getPracticalFormByToken,
   getFormEnrollments,
   getFormMarks,
@@ -59,6 +62,11 @@ import {
   searchUniversalStudents,
   UniversalSearchEntry,
 } from '../lib/universalStudentSearch';
+import {
+  loadOfflineDraftState,
+  resolveInitialCandidateInput,
+  saveOfflineDraftState,
+} from '../lib/practicalDraftStorage';
 
 interface PublicPracticalFormProps {
   token: string;
@@ -139,9 +147,23 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [submittedSuccess, setSubmittedSuccess] = useState(false);
 
-  // Auto-Save Sequence Ref & Timer Ref (prevents older async overwrites)
+  // Auto-Save Sequence Ref, Timer Ref, Dirty Tracking & Enrollments Cache
   const autoSaveSeqRef = useRef<number>(0);
   const autoSaveTimerRef = useRef<any>(null);
+  const dirtyStudentIdsRef = useRef<Set<string>>(new Set());
+  const enrollmentsCacheRef = useRef<Map<string, FormEnrollment[]>>(new Map());
+  const candidatesRef = useRef<EvaluatedStudentItem[]>(candidates);
+  const inputMapRef = useRef<Record<string, { marks: string; isPresent: boolean; remarks: string }>>(inputMap);
+  const activeSubjectRef = useRef<string>(activeSubject);
+  const practicalFormRef = useRef<PracticalForm | null>(practicalForm);
+  const assignmentRef = useRef<ExaminerAssignment | null>(assignment);
+  const isLockedRef = useRef<boolean>(false);
+  const latestSaveDraftRef = useRef<any>(null);
+  candidatesRef.current = candidates;
+  inputMapRef.current = inputMap;
+  activeSubjectRef.current = activeSubject;
+  practicalFormRef.current = practicalForm;
+  assignmentRef.current = assignment;
 
   // Excel Import Modal State
   const [showImportModal, setShowImportModal] = useState(false);
@@ -189,6 +211,26 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
   useEffect(() => {
     loadExaminationData();
   }, [token]);
+
+  // Auto-flush unsynced offline dirty marks immediately when browser connectivity returns
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.addEventListener) return;
+    const handleOnlineReconnect = () => {
+      if (isLockedRef.current || dirtyStudentIdsRef.current.size === 0) return;
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (latestSaveDraftRef.current) {
+        latestSaveDraftRef.current(inputMapRef.current, {
+          targetSubject: activeSubjectRef.current,
+          targetCandidates: candidatesRef.current,
+        });
+      }
+    };
+    window.addEventListener('online', handleOnlineReconnect);
+    return () => window.removeEventListener('online', handleOnlineReconnect);
+  }, []);
 
   // Pre-indexed Universal Student Search index across existing student records in this form
   const universalSearchIndex = useMemo(() => {
@@ -294,7 +336,7 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
         setPracticalForm((prev) => (prev ? { ...prev, ...data } : null));
         if (!data.isActive) {
           setError('This practical examination link has been disabled by College Administration.');
-        } else if (!isPracticalFormMarksLocked(data)) {
+        } else if (!isPracticalFormSubjectLocked(data, activeSubjectRef.current)) {
           setSubmittedSuccess(false);
         }
       },
@@ -329,14 +371,16 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
   }, [assignment?.id]);
 
   // Live real-time sync for marks: reflect imports and changes immediately in In-Charge interface
+  const hasCandidates = candidates.length > 0;
   useEffect(() => {
     const targetFormId = practicalForm?.id || assignment?.paperId || assignment?.id;
-    if (!targetFormId || candidates.length === 0) return;
+    if (!targetFormId || !hasCandidates) return;
 
     const unsubMarks = subscribeToFormMarks(
       targetFormId,
       (liveMarks) => {
-        if (!liveMarks || liveMarks.length === 0) return;
+        const activeCandidates = candidatesRef.current;
+        if (!liveMarks || liveMarks.length === 0 || activeCandidates.length === 0) return;
         const marksByStudentId = new Map(liveMarks.map((m) => [m.studentId, m]));
         const marksByRoll = new Map(
           liveMarks.filter((m) => m.rollNumber).map((m) => [m.rollNumber.trim().toUpperCase(), m])
@@ -345,7 +389,10 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
         setInputMap((prev) => {
           const next = { ...prev };
           let changed = false;
-          candidates.forEach((c) => {
+          activeCandidates.forEach((c) => {
+            // Never clobber an in-flight/unflushed local edit or failed autosave waiting to retry
+            if (dirtyStudentIdsRef.current.has(c.studentId)) return;
+
             const m = marksByStudentId.get(c.studentId) || marksByRoll.get(c.rollNumber.trim().toUpperCase());
             if (m) {
               const liveMarksStr = m.marksObtained !== null && m.marksObtained !== undefined ? String(m.marksObtained) : '';
@@ -375,7 +422,7 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
     );
 
     return () => unsubMarks();
-  }, [practicalForm?.id, assignment?.paperId, assignment?.id, activeSubject, candidates]);
+  }, [practicalForm?.id, assignment?.paperId, assignment?.id, activeSubject, hasCandidates]);
 
   const loadExaminationData = async () => {
     try {
@@ -421,37 +468,29 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
           savedMarks.filter((m) => m.rollNumber).map((m) => [m.rollNumber.trim().toUpperCase(), m])
         );
 
-        // Fallback to local draft storage if available
-        let localDraftMap: Record<string, any> = {};
-        try {
-          const draftKey = `draft_marks_${asgn.id}_${asgnSubject}`;
-          const cached = localStorage.getItem(draftKey);
-          if (cached) localDraftMap = JSON.parse(cached);
-        } catch {
-          // ignore
-        }
+        // Fallback to local draft + offline-dirty storage if available
+        const { draftMap: localDraftMap, dirtyIds: offlineDirtyIds } = loadOfflineDraftState(
+          asgn.id,
+          asgnSubject
+        );
 
+        dirtyStudentIdsRef.current.clear();
         const initialInputs: Record<string, { marks: string; isPresent: boolean; remarks: string }> = {};
         mapped.forEach((c) => {
           const m = marksByStudentId.get(c.studentId) || marksByRoll.get(c.rollNumber.trim().toUpperCase());
           const draft = localDraftMap[c.studentId];
-          if (m) {
-            initialInputs[c.studentId] = {
-              marks: m.marksObtained !== null && m.marksObtained !== undefined ? String(m.marksObtained) : '',
-              isPresent: m.isPresent,
-              remarks: m.remarks || '',
-            };
-          } else if (draft) {
-            initialInputs[c.studentId] = {
-              marks: draft.marks || '',
-              isPresent: draft.isPresent ?? true,
-              remarks: draft.remarks || '',
-            };
-          } else {
-            initialInputs[c.studentId] = { marks: '', isPresent: true, remarks: '' };
+          const resolved = resolveInitialCandidateInput({
+            savedMark: m,
+            draftEntry: draft,
+            isDirtyOffline: offlineDirtyIds.has(c.studentId),
+          });
+          initialInputs[c.studentId] = resolved.input;
+          if (resolved.markDirty) {
+            dirtyStudentIdsRef.current.add(c.studentId);
           }
         });
 
+        inputMapRef.current = initialInputs;
         setInputMap(initialInputs);
         return;
       }
@@ -498,13 +537,18 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
   const loadSubjectData = async (
     form: PracticalForm,
     subjectName: string,
-    subjectsList?: PracticalFormSubjectAssignment[]
+    subjectsList?: PracticalFormSubjectAssignment[],
+    forceReloadEnrollments = false
   ) => {
     try {
       const cleanSubj = subjectName.trim().toUpperCase();
 
-      // Fetch all enrollments for form
-      const enrs = await getFormEnrollments(form.id);
+      // Reuse cached form enrollments when switching subjects within the same form
+      let enrs = !forceReloadEnrollments ? enrollmentsCacheRef.current.get(form.id) : undefined;
+      if (!enrs) {
+        enrs = await getFormEnrollments(form.id);
+        enrollmentsCacheRef.current.set(form.id, enrs);
+      }
       setAllEnrollments(enrs);
 
       // Compute counts per subject
@@ -530,6 +574,7 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
         subject: cleanSubj,
         fatherName: e.fatherName,
       }));
+      candidatesRef.current = mapped;
       setCandidates(mapped);
 
       // Fetch saved marks specifically for this subject
@@ -539,37 +584,29 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
         marks.filter((m) => m.rollNumber).map((m) => [m.rollNumber.trim().toUpperCase(), m])
       );
 
-      // Fallback to local draft storage if available
-      let localDraftMap: Record<string, any> = {};
-      try {
-        const draftKey = `draft_marks_${form.id}_${cleanSubj}`;
-        const cached = localStorage.getItem(draftKey);
-        if (cached) localDraftMap = JSON.parse(cached);
-      } catch {
-        // ignore
-      }
+      // Fallback to local draft + offline-dirty storage if available
+      const { draftMap: localDraftMap, dirtyIds: offlineDirtyIds } = loadOfflineDraftState(
+        form.id,
+        cleanSubj
+      );
 
+      dirtyStudentIdsRef.current.clear();
       const inputs: Record<string, { marks: string; isPresent: boolean; remarks: string }> = {};
       mapped.forEach((c) => {
         const m = marksByStudentId.get(c.studentId) || marksByRoll.get(c.rollNumber.trim().toUpperCase());
         const draft = localDraftMap[c.studentId];
-        if (m) {
-          inputs[c.studentId] = {
-            marks: m.marksObtained !== null && m.marksObtained !== undefined ? String(m.marksObtained) : '',
-            isPresent: m.isPresent,
-            remarks: m.remarks || '',
-          };
-        } else if (draft) {
-          inputs[c.studentId] = {
-            marks: draft.marks || '',
-            isPresent: draft.isPresent ?? true,
-            remarks: draft.remarks || '',
-          };
-        } else {
-          inputs[c.studentId] = { marks: '', isPresent: true, remarks: '' };
+        const resolved = resolveInitialCandidateInput({
+          savedMark: m,
+          draftEntry: draft,
+          isDirtyOffline: offlineDirtyIds.has(c.studentId),
+        });
+        inputs[c.studentId] = resolved.input;
+        if (resolved.markDirty) {
+          dirtyStudentIdsRef.current.add(c.studentId);
         }
       });
 
+      inputMapRef.current = inputs;
       setInputMap(inputs);
     } catch (err) {
       console.error('Error loading subject data:', err);
@@ -578,20 +615,43 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
 
   const handleSwitchSubject = async (newSubject: string) => {
     if (newSubject.toUpperCase() === activeSubject.toUpperCase()) return;
+
+    // Flush any pending unsaved edits for the outgoing subject before switching
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (!isLocked && dirtyStudentIdsRef.current.size > 0) {
+      await handleSaveDraftToFirestore(inputMapRef.current, {
+        targetSubject: activeSubject,
+        targetCandidates: candidatesRef.current,
+      });
+    }
+
+    setSubmittedSuccess(false);
     setActiveSubject(newSubject);
     if (practicalForm) {
       await loadSubjectData(practicalForm, newSubject, assignedSubjects);
     }
   };
 
+  const activeSubjectAssignment = assignedSubjects.find(
+    (s) => s.subjectName.trim().toUpperCase() === activeSubject.trim().toUpperCase()
+  );
+  const activeSubjectTarget = activeSubjectAssignment || activeSubject;
+  const activeSubjectLockEntry = practicalForm
+    ? findSubjectLockEntry(practicalForm, activeSubjectTarget)
+    : null;
+
   const isLocked = Boolean(
     assignment?.isLocked ||
       assignment?.status === 'Final Submitted' ||
-      isPracticalFormMarksLocked(practicalForm)
+      isPracticalFormSubjectLocked(practicalForm, activeSubjectTarget)
   );
+  isLockedRef.current = isLocked;
   const isAdminUnlocked = Boolean(
     !isLocked &&
-      ((practicalForm && practicalForm.marksLockStatus === 'unlocked') ||
+      ((practicalForm && isSubjectAdminUnlocked(practicalForm, activeSubjectTarget)) ||
         (assignment && assignment.reopenedAt))
   );
   const maxMarks = assignment ? assignment.maxMarks : practicalForm?.maxMarks || 50;
@@ -602,29 +662,67 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
     : `Session: ${practicalForm?.session || practicalForm?.examYear || '2025-29'} • ${practicalForm?.semester || 'Semester 2'} (${practicalForm?.subjectType || 'MJC'})`;
   const paperLabel = assignment ? assignment.paperName : practicalForm?.paperName || 'Practical Paper';
 
-  // Save to Database (Permanent Auto-Save & Manual with Sequence Tracking)
-  const handleSaveDraftToFirestore = async (customMap?: Record<string, { marks: string; isPresent: boolean; remarks: string }>) => {
+  // Save to Database (Dirty-Only Incremental Auto-Save & Manual with Sequence + Retry Safety)
+  const handleSaveDraftToFirestore = async (
+    customMap?: Record<string, { marks: string; isPresent: boolean; remarks: string }>,
+    options?: {
+      isManual?: boolean;
+      targetSubject?: string;
+      targetCandidates?: EvaluatedStudentItem[];
+    }
+  ) => {
     if (isLocked) return;
 
     const currentSeq = ++autoSaveSeqRef.current;
-    const currentInputMap = customMap || inputMap;
+    const currentInputMap = customMap || inputMapRef.current;
+    const subjectKey = options?.targetSubject || activeSubject;
+    const targetCandidates = options?.targetCandidates || candidatesRef.current;
 
-    // Immediately cache to localStorage as guaranteed offline-resilient draft
-    try {
-      const targetFormId = practicalForm?.id || assignment?.id;
-      if (targetFormId) {
-        localStorage.setItem(`draft_marks_${targetFormId}_${activeSubject}`, JSON.stringify(currentInputMap));
+    // Immediately cache full subject state + dirty IDs to localStorage as guaranteed offline-resilient draft
+    const targetFormId = practicalForm?.id || assignment?.id;
+    saveOfflineDraftState(targetFormId, subjectKey, currentInputMap, dirtyStudentIdsRef.current);
+
+    const dirtyIds = Array.from(dirtyStudentIdsRef.current);
+    if (dirtyIds.length === 0) {
+      if (options?.isManual) {
+        setSaveStatus('saved');
+        setTimeout(() => {
+          setSaveStatus((s) => (s === 'saved' ? 'idle' : s));
+        }, 3000);
       }
-    } catch {
-      // ignore
+      return;
     }
+
+    const dirtySet = new Set(dirtyIds);
+    const dirtyCandidates = targetCandidates.filter((c) => dirtySet.has(c.studentId));
+    if (dirtyCandidates.length === 0) {
+      return;
+    }
+
+    // Snapshot saved field signatures so concurrent edits to the same row aren't accidentally cleared
+    const savedSnapshots = new Map<string, { marks: string; isPresent: boolean; remarks: string }>();
+    dirtyCandidates.forEach((c) => {
+      const inp = currentInputMap[c.studentId] || { marks: '', isPresent: true, remarks: '' };
+      savedSnapshots.set(c.studentId, { ...inp });
+    });
 
     try {
       setSaveStatus('saving');
       setSaveErrorMsg(null);
 
       if (assignment) {
-        const records = candidates.map((c) => {
+        // Compute assignment-wide counts across all candidates so header stats stay accurate
+        let evaluatedCount = 0;
+        let absentCount = 0;
+        let pendingCount = 0;
+        targetCandidates.forEach((c) => {
+          const inp = currentInputMap[c.studentId] || { marks: '', isPresent: true, remarks: '' };
+          if (!inp.isPresent) absentCount++;
+          else if (inp.marks !== '' && inp.marks !== null && inp.marks !== undefined) evaluatedCount++;
+          else pendingCount++;
+        });
+
+        const records = dirtyCandidates.map((c) => {
           const inp = currentInputMap[c.studentId] || { marks: '', isPresent: true, remarks: '' };
           return {
             studentId: c.studentId,
@@ -637,15 +735,24 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
           };
         });
 
-        await saveAssignmentMarks(assignment, records, inchargeDisplayName || 'Examiner');
+        await saveAssignmentMarks(assignment, records, inchargeDisplayName || 'Examiner', {
+          skipVerifyRead: true,
+          skipActivityLog: !options?.isManual,
+          statsOverride: {
+            totalStudents: targetCandidates.length,
+            evaluatedCount,
+            absentCount,
+            pendingCount,
+          },
+        });
       } else if (practicalForm) {
-        const records = candidates.map((c) => {
+        const records = dirtyCandidates.map((c) => {
           const inp = currentInputMap[c.studentId] || { marks: '', isPresent: true, remarks: '' };
           return {
             studentId: c.studentId,
             rollNumber: c.rollNumber,
             studentName: c.studentName,
-            subject: activeSubject,
+            subject: subjectKey,
             marksObtained: inp.isPresent && inp.marks !== '' ? Number(inp.marks) : null,
             isPresent: inp.isPresent,
             remarks: inp.remarks,
@@ -653,8 +760,30 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
           };
         });
 
-        await saveBulkMarks(practicalForm.id, records, inchargeDisplayName || 'Incharge', activeSubject);
+        await saveBulkMarks(
+          practicalForm.id,
+          records,
+          inchargeDisplayName || 'Incharge',
+          subjectKey,
+          {
+            skipVerifyRead: true,
+            skipActivityLog: !options?.isManual,
+          }
+        );
       }
+
+      // Clear only rows whose latest local state still matches what we just persisted
+      savedSnapshots.forEach((savedVal, sId) => {
+        const latestVal = inputMapRef.current[sId] || { marks: '', isPresent: true, remarks: '' };
+        if (
+          latestVal.marks === savedVal.marks &&
+          latestVal.isPresent === savedVal.isPresent &&
+          latestVal.remarks === savedVal.remarks
+        ) {
+          dirtyStudentIdsRef.current.delete(sId);
+        }
+      });
+      saveOfflineDraftState(targetFormId, subjectKey, inputMapRef.current, dirtyStudentIdsRef.current);
 
       // Check if a newer edit happened while this save was executing
       if (currentSeq === autoSaveSeqRef.current) {
@@ -665,12 +794,18 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
       }
     } catch (err: any) {
       console.error('Error saving marks:', err);
+      // Retain dirty IDs in dirtyStudentIdsRef and localStorage so failed saves are retried automatically or on reconnect
+      saveOfflineDraftState(targetFormId, subjectKey, inputMapRef.current, dirtyStudentIdsRef.current);
       if (currentSeq === autoSaveSeqRef.current) {
         setSaveStatus('error');
         setSaveErrorMsg(err.message || 'Connection problem or write error');
       }
+      if (options?.isManual) {
+        throw err;
+      }
     }
   };
+  latestSaveDraftRef.current = handleSaveDraftToFirestore;
 
   // Trigger debounced autosave (700ms)
   const scheduleAutoSave = (updatedMap: Record<string, { marks: string; isPresent: boolean; remarks: string }>) => {
@@ -703,26 +838,35 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
       return;
     }
 
+    dirtyStudentIdsRef.current.add(studentId);
     const updated = {
-      ...inputMap,
+      ...inputMapRef.current,
       [studentId]: {
-        ...(inputMap[studentId] || { isPresent: true, remarks: '' }),
+        ...(inputMapRef.current[studentId] || { isPresent: true, remarks: '' }),
         marks: val,
         isPresent: true,
       },
     };
 
+    inputMapRef.current = updated;
     setInputMap(updated);
+    saveOfflineDraftState(
+      practicalFormRef.current?.id || assignmentRef.current?.id,
+      activeSubjectRef.current,
+      updated,
+      dirtyStudentIdsRef.current
+    );
     scheduleAutoSave(updated);
   };
 
   // Toggle Attendance (Absent / Present) with auto-save
   const handleAttendanceToggle = (studentId: string) => {
     if (isLocked) return;
-    const cur = inputMap[studentId] || { marks: '', isPresent: true, remarks: '' };
+    const cur = inputMapRef.current[studentId] || { marks: '', isPresent: true, remarks: '' };
     const nextPresent = !cur.isPresent;
+    dirtyStudentIdsRef.current.add(studentId);
     const updated = {
-      ...inputMap,
+      ...inputMapRef.current,
       [studentId]: {
         ...cur,
         isPresent: nextPresent,
@@ -730,7 +874,14 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
       },
     };
 
+    inputMapRef.current = updated;
     setInputMap(updated);
+    saveOfflineDraftState(
+      practicalFormRef.current?.id || assignmentRef.current?.id,
+      activeSubjectRef.current,
+      updated,
+      dirtyStudentIdsRef.current
+    );
     scheduleAutoSave(updated);
   };
 
@@ -765,22 +916,28 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
         autoSaveTimerRef.current = null;
       }
 
-      await handleSaveDraftToFirestore();
+      if (dirtyStudentIdsRef.current.size > 0) {
+        await handleSaveDraftToFirestore(inputMapRef.current, {
+          isManual: true,
+          targetSubject: activeSubject,
+          targetCandidates: candidatesRef.current,
+        });
+      }
 
       if (assignment) {
         await finalSubmitExaminerAssignment(assignment.id, inchargeDisplayName || 'Examiner');
         setAssignment((prev) => (prev ? { ...prev, isLocked: true, status: 'Final Submitted' } : null));
       } else if (practicalForm) {
-        const res = await finalSubmitPracticalForm(practicalForm.id, inchargeDisplayName || 'Incharge');
+        const res = await finalSubmitPracticalForm(
+          practicalForm.id,
+          inchargeDisplayName || 'Incharge',
+          activeSubjectTarget
+        );
         setPracticalForm((prev) =>
           prev
             ? {
                 ...prev,
-                status: 'closed',
-                isMarksLocked: true,
-                marksLockStatus: 'locked',
-                finalSubmittedAt: res.finalSubmittedAt,
-                finalSubmittedBy: res.finalSubmittedBy,
+                ...res.updatedFields,
               }
             : null
         );
@@ -1277,60 +1434,90 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
       const formId = practicalForm?.id || assignment?.id || '';
       const cleanSubj = activeSubject.trim().toUpperCase();
 
-      // Write valid records directly to Firestore with server-side write verification
-      if (assignment) {
-        const records = importStats.validRecords.map((r) => ({
-          studentId: r.studentId,
-          rollNumber: r.rollNumber,
-          studentName: r.studentName,
-          subject: cleanSubj,
-          marksObtained: r.marksObtained,
-          isPresent: r.isPresent,
-          remarks: r.remarks,
-        }));
-        await saveAssignmentMarks(assignment, records, inchargeDisplayName || 'Incharge');
-      } else if (practicalForm) {
-        const records = importStats.validRecords.map((r) => ({
-          studentId: r.studentId,
-          rollNumber: r.rollNumber,
-          studentName: r.studentName,
-          subject: cleanSubj,
-          marksObtained: r.marksObtained,
-          isPresent: r.isPresent,
-          remarks: r.remarks,
-          minPassingMarks: minMarks,
-        }));
-        await saveBulkMarks(practicalForm.id, records, inchargeDisplayName || 'Incharge', cleanSubj);
-      }
+      // Only write new or updated records; skip unchanged ('skip') rows to save Firestore writes
+      const changedRecords = importStats.validRecords.filter((r) => r.actionType !== 'skip');
 
-      await logActivity(
-        'MARKS_UPDATED_VIA_IMPORT',
-        `Imported & verified marks for ${importStats.validRecords.length} candidates in subject ${cleanSubj}`,
-        'MarksRecord',
-        formId,
-        inchargeDisplayName
-      );
-
-      // Immediately reload subject data to guarantee UI displays fresh database values
-      if (practicalForm) {
-        await loadSubjectData(practicalForm, cleanSubj, assignedSubjects);
-      }
-
-      // Update local inputMap immediately
-      setInputMap((prev) => {
-        const next = { ...prev };
-        importStats.validRecords.forEach((r) => {
-          next[r.studentId] = {
+      if (changedRecords.length > 0) {
+        // Compute merged inputMap snapshot first for accurate assignment stats & local cache
+        const mergedMap = { ...inputMapRef.current };
+        changedRecords.forEach((r) => {
+          mergedMap[r.studentId] = {
             marks: r.isPresent && r.marksObtained !== null ? String(r.marksObtained) : '',
             isPresent: r.isPresent,
             remarks: r.remarks || '',
           };
         });
-        return next;
-      });
+
+        if (assignment) {
+          let evaluatedCount = 0;
+          let absentCount = 0;
+          let pendingCount = 0;
+          candidatesRef.current.forEach((c) => {
+            const inp = mergedMap[c.studentId] || { marks: '', isPresent: true, remarks: '' };
+            if (!inp.isPresent) absentCount++;
+            else if (inp.marks !== '' && inp.marks !== null && inp.marks !== undefined) evaluatedCount++;
+            else pendingCount++;
+          });
+
+          const records = changedRecords.map((r) => ({
+            studentId: r.studentId,
+            rollNumber: r.rollNumber,
+            studentName: r.studentName,
+            subject: cleanSubj,
+            marksObtained: r.marksObtained,
+            isPresent: r.isPresent,
+            remarks: r.remarks,
+          }));
+          await saveAssignmentMarks(assignment, records, inchargeDisplayName || 'Incharge', {
+            skipVerifyRead: false,
+            skipActivityLog: true,
+            statsOverride: {
+              totalStudents: candidatesRef.current.length,
+              evaluatedCount,
+              absentCount,
+              pendingCount,
+            },
+          });
+        } else if (practicalForm) {
+          const records = changedRecords.map((r) => ({
+            studentId: r.studentId,
+            rollNumber: r.rollNumber,
+            studentName: r.studentName,
+            subject: cleanSubj,
+            marksObtained: r.marksObtained,
+            isPresent: r.isPresent,
+            remarks: r.remarks,
+            minPassingMarks: minMarks,
+          }));
+          await saveBulkMarks(
+            practicalForm.id,
+            records,
+            inchargeDisplayName || 'Incharge',
+            cleanSubj,
+            { skipVerifyRead: false, skipActivityLog: true }
+          );
+        }
+
+        changedRecords.forEach((r) => dirtyStudentIdsRef.current.delete(r.studentId));
+        inputMapRef.current = mergedMap;
+        setInputMap(mergedMap);
+
+        const targetFormId = practicalForm?.id || assignment?.id;
+        saveOfflineDraftState(targetFormId, cleanSubj, mergedMap, dirtyStudentIdsRef.current);
+
+        await logActivity(
+          'MARKS_UPDATED_VIA_IMPORT',
+          `Imported & verified marks for ${changedRecords.length} changed candidates (${importStats.skippedCount} unchanged skipped) in subject ${cleanSubj}`,
+          'MarksRecord',
+          formId,
+          inchargeDisplayName
+        );
+      }
 
       setImportSuccessAlert(
-        `Successfully saved and verified ${importStats.validRecords.length} student marks! (${importStats.newCount} new, ${importStats.updatedCount} updated, ${importStats.skippedCount} unchanged)`
+        changedRecords.length > 0
+          ? `Successfully saved and verified ${changedRecords.length} student marks! (${importStats.newCount} new, ${importStats.updatedCount} updated, ${importStats.skippedCount} unchanged)`
+          : `All ${importStats.skippedCount} rows match existing saved marks. No database writes were needed.`
       );
       setTimeout(() => {
         setShowImportModal(false);
@@ -1723,11 +1910,17 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
           <div className="shrink-0 self-stretch sm:self-auto flex items-center justify-end">
             {isLocked ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-100 px-3.5 py-1.5 rounded-xl bg-rose-600/80 border border-rose-400/40 shadow-sm">
-                <Lock className="w-4 h-4" /> Final Submitted & Locked
+                <Lock className="w-4 h-4" />
+                {assignedSubjects.length > 1
+                  ? `Locked (${activeSubject})`
+                  : 'Final Submitted & Locked'}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-100 px-3.5 py-1.5 rounded-xl bg-emerald-600/80 border border-emerald-400/40 shadow-sm">
-                <CheckCircle2 className="w-4 h-4 text-emerald-200" /> Open for Evaluation
+                <CheckCircle2 className="w-4 h-4 text-emerald-200" />
+                {assignedSubjects.length > 1
+                  ? `Open (${activeSubject})`
+                  : 'Open for Evaluation'}
               </span>
             )}
           </div>
@@ -1766,17 +1959,38 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
               {assignedSubjects.map((asgn) => {
                 const isSelected = asgn.subjectName.toUpperCase() === activeSubject.toUpperCase();
                 const count = subjectCandidateCounts[asgn.subjectName.toUpperCase()] ?? asgn.studentCount ?? 0;
+                const subjLocked = practicalForm
+                  ? isPracticalFormSubjectLocked(practicalForm, asgn)
+                  : Boolean(assignment?.isLocked || assignment?.status === 'Final Submitted');
+                const subjUnlocked = practicalForm
+                  ? isSubjectAdminUnlocked(practicalForm, asgn)
+                  : false;
                 return (
                   <button
                     key={asgn.subjectName}
                     type="button"
                     onClick={() => handleSwitchSubject(asgn.subjectName)}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-all ${
+                    className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all ${
                       isSelected
                         ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30 ring-2 ring-blue-600 ring-offset-2'
                         : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
                     }`}
                   >
+                    {subjLocked ? (
+                      <Lock
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isSelected ? 'text-rose-200' : 'text-rose-500'
+                        }`}
+                        aria-label="Locked"
+                      />
+                    ) : subjUnlocked ? (
+                      <Unlock
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isSelected ? 'text-amber-200' : 'text-amber-600'
+                        }`}
+                        aria-label="Unlocked by Admin"
+                      />
+                    ) : null}
                     <span>{asgn.subjectName}</span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
@@ -1830,11 +2044,13 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
           <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2 shadow-sm">
             <Unlock className="w-5 h-5 text-amber-600 shrink-0" />
             <span className="font-semibold">
-              Marks Unlocked by Administration
-              {practicalForm?.lastUnlockedAt
-                ? ` on ${new Date(practicalForm.lastUnlockedAt).toLocaleString()}`
+              Marks Unlocked for {activeSubject} by Administration
+              {(activeSubjectLockEntry?.entry.unlockedAt || practicalForm?.lastUnlockedAt)
+                ? ` on ${new Date(
+                    activeSubjectLockEntry?.entry.unlockedAt || practicalForm?.lastUnlockedAt || ''
+                  ).toLocaleString()}`
                 : ''}
-              . You may correct marks and click Final Submit &amp; Lock again.
+              . You may correct marks for {activeSubject} and click Final Submit &amp; Lock again.
             </span>
           </div>
         )}
@@ -1852,11 +2068,13 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
           <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
             <Lock className="w-5 h-5 text-rose-600 shrink-0" />
             <span className="font-semibold">
-              This practical examination has been finalized and locked
-              {practicalForm?.finalSubmittedAt
-                ? ` (${new Date(practicalForm.finalSubmittedAt).toLocaleString()})`
+              Marks for <strong>{activeSubject}</strong> have been finalized and locked
+              {(activeSubjectLockEntry?.entry.submittedAt || practicalForm?.finalSubmittedAt)
+                ? ` (${new Date(
+                    activeSubjectLockEntry?.entry.submittedAt || practicalForm?.finalSubmittedAt || ''
+                  ).toLocaleString()})`
                 : ''}
-              . All marks are read-only unless unlocked by College Administration.
+              . Marks for {activeSubject} are read-only unless unlocked by College Administration.
             </span>
           </div>
         )}
@@ -1879,7 +2097,7 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => handleSaveDraftToFirestore()}
+                  onClick={() => handleSaveDraftToFirestore(undefined, { isManual: true })}
                   disabled={saveStatus === 'saving'}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition-all shadow-sm cursor-pointer"
                 >

@@ -1,0 +1,21 @@
+NGM DEGREE MAHAVIDYALAYA ERP - PRE-OPTIMIZATION SOURCE CODE BACKUP
+Created At: 2026-12-11T07:27:11.488Z
+Total Files Backed Up: 17
+
+1. src/components/PublicPracticalForm.tsx -> backup_before_optimization_2026-12-10/src/components/PublicPracticalForm.tsx (92171 bytes, sha256=ea56d544fd91c021901cc45228c20e5673a2ff05fbb4ae1db7c5d30f165b817b)
+2. src/services/collegeService.ts -> backup_before_optimization_2026-12-10/src/services/collegeService.ts (100896 bytes, sha256=3a383c66dc97922b2890e70a60519f708f4f5f4ad1aba03c12fec5358c6e003a)
+3. src/App.tsx -> backup_before_optimization_2026-12-10/src/App.tsx (35855 bytes, sha256=b87c5280eb3a9c275c98aef0d38ee51418beb2cce2b7724940906d28836520d7)
+4. src/components/PracticalMarksGeneratorModule.tsx -> backup_before_optimization_2026-12-10/src/components/PracticalMarksGeneratorModule.tsx (64228 bytes, sha256=34d148aced0d3e1a15f94e2d38c9cac1693d8aeb7ba3ebb9b9cb800a087cf2bc)
+5. src/services/practicalMarksGeneratorService.ts -> backup_before_optimization_2026-12-10/src/services/practicalMarksGeneratorService.ts (36840 bytes, sha256=fa941c5ab59b30871457ef681776fee82e7b55c62adff95ec5b2c20d50c40021)
+6. src/components/ReportsModule.tsx -> backup_before_optimization_2026-12-10/src/components/ReportsModule.tsx (57878 bytes, sha256=8ad59f3374ae5164c9bc458c0cfc6e989b506ba96f083e8d2e2af761e852f3cf)
+7. src/services/memoService.ts -> backup_before_optimization_2026-12-10/src/services/memoService.ts (11372 bytes, sha256=3d77267b7c7939d1bc7d6a8d0cc9cc8b516df7fec5df2c3a3e5083f54b24929a)
+8. src/components/MemoSheetModule.tsx -> backup_before_optimization_2026-12-10/src/components/MemoSheetModule.tsx (54956 bytes, sha256=a10cd6bbe2ac6dade952cf22a5119c48c6b501ef6a5bef616155e9c4c40f928f)
+9. src/components/MarksModule.tsx -> backup_before_optimization_2026-12-10/src/components/MarksModule.tsx (61458 bytes, sha256=a09d04283a81abc8dfbab288cb6145d2b50a4edb8de87bf4904faf513aac85b8)
+10. src/lib/firebase.ts -> backup_before_optimization_2026-12-10/src/lib/firebase.ts (5462 bytes, sha256=1f4fe70a37a10365f9acf9cdaf690e8c1571654796d2489cc1bf8e6fbd354c07)
+11. server/firestoreServer.ts -> backup_before_optimization_2026-12-10/server/firestoreServer.ts (19383 bytes, sha256=56cc08d930ad0bdbe6e8abfe393cc8755cc0893faecb1c45101a2a5a7ec61da1)
+12. src/components/ExportCenterModule.tsx -> backup_before_optimization_2026-12-10/src/components/ExportCenterModule.tsx (19627 bytes, sha256=e42e08fec798580c731ce7f7116ba2cdb13f0388e6514ee8b8866e3dde5a5390)
+13. src/components/ActivityLogsModule.tsx -> backup_before_optimization_2026-12-10/src/components/ActivityLogsModule.tsx (5716 bytes, sha256=be18aabc74c6d73824c617f04ff9e9d42d698248978ed3ee5046e57c149108bc)
+14. src/components/AcademicSessionModule.tsx -> backup_before_optimization_2026-12-10/src/components/AcademicSessionModule.tsx (15814 bytes, sha256=75e599caa10d2221dd60644138490edc4d6e66acd34037f8c6fd76ef65c99031)
+15. src/components/SemesterModule.tsx -> backup_before_optimization_2026-12-10/src/components/SemesterModule.tsx (16031 bytes, sha256=ae18d612b42d3f7cc39bb124d4354d3444af6c95718ab54840590b0a95b9606e)
+16. src/components/StudentModule.tsx -> backup_before_optimization_2026-12-10/src/components/StudentModule.tsx (83561 bytes, sha256=a27c5a27825fc98f7dd5a81172d85e7cac492300c5c293f375aa03b77ce29f5a)
+17. server/subjectUpdateSystemServer.ts -> backup_before_optimization_2026-12-10/server/subjectUpdateSystemServer.ts (130849 bytes, sha256=9988389c5c7e792dd64ed25a6051e043e10babdb2f909117a9a3bdb1ee723cf4)

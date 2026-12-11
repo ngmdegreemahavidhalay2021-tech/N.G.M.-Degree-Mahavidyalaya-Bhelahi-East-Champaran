@@ -49,6 +49,7 @@ import {
   getPaperStudents,
   getAssignmentMarks,
   getFormActiveSubjects,
+  isPracticalFormSubjectLocked,
 } from '../services/collegeService';
 import { exportExaminerAssignmentMarksheetExcel } from '../lib/collegeExport';
 
@@ -109,10 +110,17 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
     }>
   >([]);
 
+  const formsSignature = React.useMemo(
+    () =>
+      forms
+        .map((f) => `${f.id}:${f.updatedAt || ''}:${f.status}:${f.studentCount || 0}`)
+        .join('|'),
+    [forms]
+  );
+
   useEffect(() => {
     loadCBCSData();
-    loadStats();
-  }, [forms]);
+  }, [formsSignature]);
 
   const loadCBCSData = async () => {
     try {
@@ -129,7 +137,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       setPracticalSubjects(pSubjs);
       setPapers(pList);
 
-      // Fetch enrollments and marks for all practicalForms to build subject-wise report units
+      // Fetch enrollments and marks ONCE per practicalForm and build both CBCS reports and formStats
       const formsWithData = await Promise.all(
         forms.map(async (form) => {
           const [enrs, mrks] = await Promise.all([
@@ -143,9 +151,43 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       const reportItems: ExaminerAssignment[] = [];
       const reportMarksMap: Record<string, AssignmentMarkRecord[]> = {};
       const reportStudents: PaperStudent[] = [...stdList];
+      const computedFormStats: Array<{
+        formId: string;
+        title: string;
+        subjectCode: string;
+        deptId: string;
+        enrolled: number;
+        evaluated: number;
+        absent: number;
+        pending: number;
+        rate: number;
+      }> = [];
 
-      // Unbundle each practicalForm by its assigned practical subjects
+      // Unbundle each practicalForm by its assigned practical subjects & compute legacy stats in the same pass
       formsWithData.forEach(({ form, enrs, mrks }) => {
+        // 1. Legacy form-level stats (replaces duplicate loadStats() pass)
+        const enrolledTotal = enrs.length;
+        let evalTotal = 0;
+        let absentTotal = 0;
+        mrks.forEach((m) => {
+          if (!m.isPresent) absentTotal++;
+          else if (m.marksObtained !== null && m.marksObtained !== undefined) evalTotal++;
+        });
+        const pendingTotal = Math.max(0, enrolledTotal - (evalTotal + absentTotal));
+        const rate = enrolledTotal > 0 ? ((evalTotal + absentTotal) / enrolledTotal) * 100 : 0;
+        computedFormStats.push({
+          formId: form.id,
+          title: form.title,
+          subjectCode: form.subjectCode,
+          deptId: form.departmentId,
+          enrolled: enrolledTotal,
+          evaluated: evalTotal,
+          absent: absentTotal,
+          pending: pendingTotal,
+          rate,
+        });
+
+        // 2. Subject-wise CBCS report units
         const activeSubjs = getFormActiveSubjects(form);
         const subjs =
           activeSubjs.length > 0
@@ -193,8 +235,9 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           });
 
           const pending = Math.max(0, subjEnrs.length - (evaluated + absent));
+          const subjLocked = isPracticalFormSubjectLocked(form, s);
           const unitStatus =
-            form.status === 'closed'
+            subjLocked
               ? 'Final Submitted'
               : evaluated + absent === subjEnrs.length && subjEnrs.length > 0
               ? 'Ready to Submit'
@@ -220,7 +263,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
             absentCount: absent,
             pendingCount: pending,
             status: unitStatus as any,
-            isLocked: form.status === 'closed' || form.isStudentListLocked,
+            isLocked: subjLocked || form.isStudentListLocked,
             token: form.token,
             createdAt: form.createdAt,
             updatedAt: form.updatedAt,
@@ -248,6 +291,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
         });
       });
 
+      setFormStats(computedFormStats);
+
       // Also include any legacy examinerAssignments documents
       aList.forEach((asgn) => {
         reportItems.push(asgn);
@@ -267,42 +312,6 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       console.warn('Error loading CBCS report records:', err);
     } finally {
       setLoading(false);
-    }
-  };
-
-  const loadStats = async () => {
-    try {
-      const list = await Promise.all(
-        forms.map(async (f) => {
-          const [enr, mrk] = await Promise.all([
-            getFormEnrollments(f.id).catch(() => []),
-            getFormMarks(f.id).catch(() => []),
-          ]);
-          const enrolled = enr.length;
-          let evaluated = 0;
-          let absent = 0;
-          mrk.forEach((m) => {
-            if (!m.isPresent) absent++;
-            else if (m.marksObtained !== null && m.marksObtained !== undefined) evaluated++;
-          });
-          const pending = Math.max(0, enrolled - (evaluated + absent));
-          const rate = enrolled > 0 ? ((evaluated + absent) / enrolled) * 100 : 0;
-          return {
-            formId: f.id,
-            title: f.title,
-            subjectCode: f.subjectCode,
-            deptId: f.departmentId,
-            enrolled,
-            evaluated,
-            absent,
-            pending,
-            rate,
-          };
-        })
-      );
-      setFormStats(list);
-    } catch (err) {
-      console.error('Error loading legacy report stats:', err);
     }
   };
 

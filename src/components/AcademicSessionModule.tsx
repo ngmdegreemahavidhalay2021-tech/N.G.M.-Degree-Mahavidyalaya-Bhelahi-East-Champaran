@@ -21,7 +21,6 @@ import {
   createAcademicSession,
   updateAcademicSession,
   deleteAcademicSession,
-  subscribeToAcademicSessions,
 } from '../services/collegeService';
 
 export const AcademicSessionModule: React.FC = () => {
@@ -37,20 +36,21 @@ export const AcademicSessionModule: React.FC = () => {
   const [editingSession, setEditingSession] = useState<AcademicSession | null>(null);
   const [editName, setEditName] = useState('');
 
+  const loadSessions = async () => {
+    try {
+      setLoading(true);
+      const list = await getAcademicSessions();
+      setSessions(list || []);
+    } catch (err) {
+      console.warn('Academic sessions load error:', err);
+      setErrorMessage('Failed to load academic sessions.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    setLoading(true);
-    const unsubscribe = subscribeToAcademicSessions(
-      (list) => {
-        setSessions(list || []);
-        setLoading(false);
-      },
-      (err) => {
-        console.warn('Academic sessions real-time error:', err);
-        setErrorMessage('Failed to load academic sessions.');
-        setLoading(false);
-      }
-    );
-    return () => unsubscribe();
+    loadSessions();
   }, []);
 
   const handleAddSession = async (e: React.FormEvent) => {
@@ -72,10 +72,11 @@ export const AcademicSessionModule: React.FC = () => {
 
     try {
       setIsSubmitting(true);
-      const created = await createAcademicSession(clean);
+      await createAcademicSession(clean);
       setSuccessMessage(`Academic session "${clean}" created and saved successfully!`);
       setNewSessionName('');
       setShowAddModal(false);
+      await loadSessions();
     } catch (err: any) {
       setErrorMessage(err.message || 'Error creating academic session.');
     } finally {
@@ -89,6 +90,7 @@ export const AcademicSessionModule: React.FC = () => {
       setSuccessMessage(
         `Session ${session.sessionName} is now ${!session.isActive ? 'Active' : 'Inactive'}.`
       );
+      await loadSessions();
     } catch (err: any) {
       setErrorMessage('Failed to update session status.');
     }
@@ -110,6 +112,7 @@ export const AcademicSessionModule: React.FC = () => {
       await updateAcademicSession(editingSession.id, { sessionName: clean });
       setSuccessMessage(`Session renamed to "${clean}" successfully.`);
       setEditingSession(null);
+      await loadSessions();
     } catch (err: any) {
       setErrorMessage('Failed to rename session.');
     } finally {
@@ -133,6 +136,7 @@ export const AcademicSessionModule: React.FC = () => {
     try {
       await deleteAcademicSession(session.id);
       setSuccessMessage(`Session "${session.sessionName}" deleted.`);
+      await loadSessions();
     } catch (err: any) {
       setErrorMessage(err.message || 'Failed to delete session.');
     }

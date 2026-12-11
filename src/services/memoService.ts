@@ -8,6 +8,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { registerCacheInvalidator } from '../lib/cacheInvalidation';
 import {
   FormEnrollment,
   PaperStudent,
@@ -38,6 +39,107 @@ export function buildMemoConfigId(
   return `memo_${cSess}_${cSem}_${cCat}_${cSubj}`;
 }
 
+interface MemoSelectionDataset {
+  paperStudents: PaperStudent[];
+  matchingForms: PracticalForm[];
+  enrollmentsByFormId: Record<string, FormEnrollment[]>;
+  timestamp: number;
+}
+
+const MEMO_CACHE_TTL_MS = 60000;
+const memoSelectionCache = new Map<string, MemoSelectionDataset>();
+const memoSelectionInFlight = new Map<string, Promise<MemoSelectionDataset>>();
+
+export function invalidateMemoCache(): void {
+  memoSelectionCache.clear();
+}
+
+registerCacheInvalidator('memoSelection', invalidateMemoCache);
+
+async function getMemoSelectionDataset(
+  session: string,
+  semester: string,
+  category: SubjectType,
+  forceRefresh = false
+): Promise<MemoSelectionDataset> {
+  const normSession = session.trim();
+  const normSem = normalizeSemester(semester);
+  const normCat = category.trim().toUpperCase();
+  const key = `${normSession}::${normSem}::${normCat}`;
+
+  const now = Date.now();
+  const cached = !forceRefresh ? memoSelectionCache.get(key) : undefined;
+  if (cached && now - cached.timestamp < MEMO_CACHE_TTL_MS) {
+    return cached;
+  }
+
+  const inFlight = !forceRefresh ? memoSelectionInFlight.get(key) : undefined;
+  if (inFlight) {
+    return inFlight;
+  }
+
+  const run = async (): Promise<MemoSelectionDataset> => {
+    const [psSnap, pfSnap] = await Promise.all([
+      getDocs(query(collection(db, 'paperStudents'), where('session', '==', normSession))),
+      getDocs(collection(db, 'practicalForms')),
+    ]);
+
+    const paperStudents: PaperStudent[] = [];
+    psSnap.forEach((d) => {
+      const data = d.data() as PaperStudent;
+      if (data.status === 'removed') return;
+      if (normalizeSemester(data.semester) !== normSem) return;
+      if ((data.subjectType || '').trim().toUpperCase() !== normCat) return;
+      paperStudents.push({ ...data, id: d.id });
+    });
+
+    const matchingForms: PracticalForm[] = [];
+    pfSnap.forEach((d) => {
+      const f = { id: d.id, ...d.data() } as PracticalForm;
+      const formSess = (f.session || f.examYear || '').trim();
+      const formSem = normalizeSemester(f.semester);
+      const formCat = (f.subjectType || 'MJC').trim().toUpperCase();
+      if (formSess === normSession && formSem === normSem && formCat === normCat) {
+        matchingForms.push(f);
+      }
+    });
+
+    const enrollmentsByFormId: Record<string, FormEnrollment[]> = {};
+    if (matchingForms.length > 0) {
+      await Promise.all(
+        matchingForms.map(async (form) => {
+          const enrSnap = await getDocs(
+            query(collection(db, 'formEnrollments'), where('practicalFormId', '==', form.id))
+          );
+          const list: FormEnrollment[] = [];
+          enrSnap.forEach((d) => {
+            const enr = { id: d.id, ...d.data() } as FormEnrollment;
+            if (enr.status !== 'removed') {
+              list.push(enr);
+            }
+          });
+          enrollmentsByFormId[form.id] = list;
+        })
+      );
+    }
+
+    const dataset: MemoSelectionDataset = {
+      paperStudents,
+      matchingForms,
+      enrollmentsByFormId,
+      timestamp: Date.now(),
+    };
+    memoSelectionCache.set(key, dataset);
+    return dataset;
+  };
+
+  const promise = run().finally(() => {
+    memoSelectionInFlight.delete(key);
+  });
+  memoSelectionInFlight.set(key, promise);
+  return promise;
+}
+
 /**
  * Fetches all subjects that have students or configured practical forms/papers
  * for the selected Session + Semester + Category (MJC/MIC/MDC), plus active master subjects.
@@ -46,11 +148,9 @@ export function buildMemoConfigId(
 export async function fetchMemoSubjectsForSelection(
   session: string,
   semester: string,
-  category: SubjectType
+  category: SubjectType,
+  forceRefresh = false
 ): Promise<MemoSubjectOption[]> {
-  const normSem = normalizeSemester(semester);
-  const normCat = category.trim().toUpperCase() as SubjectType;
-
   const subjectMap = new Map<
     string,
     { rollSet: Set<string>; paperSet: Set<string> }
@@ -66,18 +166,12 @@ export async function fetchMemoSubjectsForSelection(
   };
 
   try {
-    // 1. Query paperStudents for this session (primary student roster source)
-    const psQuery = query(
-      collection(db, 'paperStudents'),
-      where('session', '==', session.trim())
-    );
-    const psSnap = await getDocs(psQuery);
+    const [dataset, masterSubjects] = await Promise.all([
+      getMemoSelectionDataset(session, semester, category, forceRefresh),
+      getPracticalSubjects().catch(() => []),
+    ]);
 
-    psSnap.forEach((d) => {
-      const data = d.data() as PaperStudent;
-      if (data.status === 'removed') return;
-      if (normalizeSemester(data.semester) !== normSem) return;
-      if ((data.subjectType || '').trim().toUpperCase() !== normCat) return;
+    dataset.paperStudents.forEach((data) => {
       const subj = (data.subject || '').trim().toUpperCase();
       const roll = String(data.rollNumber ?? '').trim();
       if (!subj) return;
@@ -89,43 +183,20 @@ export async function fetchMemoSubjectsForSelection(
       }
     });
 
-    // 2. Also inspect practicalForms + formEnrollments for any additional linked rosters
-    const pfSnap = await getDocs(collection(db, 'practicalForms'));
-    const matchingForms: PracticalForm[] = [];
-    pfSnap.forEach((d) => {
-      const f = { id: d.id, ...d.data() } as PracticalForm;
-      const formSess = (f.session || f.examYear || '').trim();
-      const formSem = normalizeSemester(f.semester);
-      const formCat = (f.subjectType || 'MJC').trim().toUpperCase();
-      if (formSess === session.trim() && formSem === normSem && formCat === normCat) {
-        matchingForms.push(f);
-      }
+    dataset.matchingForms.forEach((form) => {
+      const enrs = dataset.enrollmentsByFormId[form.id] || [];
+      enrs.forEach((enr) => {
+        const subj = (enr.subject || form.subjectName || '').trim().toUpperCase();
+        const roll = String(enr.rollNumber ?? '').trim();
+        if (!subj) return;
+        const entry = ensureSubject(subj);
+        if (entry) {
+          if (roll) entry.rollSet.add(roll);
+          if (form.paperName) entry.paperSet.add(form.paperName.trim());
+        }
+      });
     });
 
-    if (matchingForms.length > 0) {
-      await Promise.all(
-        matchingForms.map(async (form) => {
-          const enrSnap = await getDocs(
-            query(collection(db, 'formEnrollments'), where('practicalFormId', '==', form.id))
-          );
-          enrSnap.forEach((d) => {
-            const enr = d.data() as FormEnrollment;
-            if (enr.status === 'removed') return;
-            const subj = (enr.subject || form.subjectName || '').trim().toUpperCase();
-            const roll = String(enr.rollNumber ?? '').trim();
-            if (!subj) return;
-            const entry = ensureSubject(subj);
-            if (entry) {
-              if (roll) entry.rollSet.add(roll);
-              if (form.paperName) entry.paperSet.add(form.paperName.trim());
-            }
-          });
-        })
-      );
-    }
-
-    // 3. Also include active master practical subjects (with 0 count if no students uploaded yet)
-    const masterSubjects = await getPracticalSubjects().catch(() => []);
     masterSubjects.forEach((ms) => {
       if (ms.isActive !== false && ms.name) {
         ensureSubject(ms.name);
@@ -163,10 +234,8 @@ export async function fetchMemoRollNumbers(params: {
   category: SubjectType;
   subject: string;
   paperFilter?: string;
+  forceRefresh?: boolean;
 }): Promise<string[]> {
-  const normSession = params.session.trim();
-  const normSem = normalizeSemester(params.semester);
-  const normCat = params.category.trim().toUpperCase();
   const normSubj = params.subject.trim().toUpperCase();
   const normPaper = params.paperFilter && params.paperFilter !== 'ALL'
     ? params.paperFilter.trim().toUpperCase()
@@ -193,22 +262,18 @@ export async function fetchMemoRollNumbers(params: {
     });
   };
 
-  // 1. Primary source: paperStudents collection
-  const psQuery = query(
-    collection(db, 'paperStudents'),
-    where('session', '==', normSession)
+  const dataset = await getMemoSelectionDataset(
+    params.session,
+    params.semester,
+    params.category,
+    Boolean(params.forceRefresh)
   );
-  const psSnap = await getDocs(psQuery);
 
-  const matchedPaperDocs: PaperStudent[] = [];
-  psSnap.forEach((d) => {
-    const data = d.data() as PaperStudent;
-    if (data.status === 'removed') return;
-    if (normalizeSemester(data.semester) !== normSem) return;
-    if ((data.subjectType || '').trim().toUpperCase() !== normCat) return;
-    if ((data.subject || '').trim().toUpperCase() !== normSubj) return;
-    if (normPaper && (data.paperName || '').trim().toUpperCase() !== normPaper) return;
-    matchedPaperDocs.push({ ...data, id: d.id });
+  // 1. Primary source: cached paperStudents subset
+  const matchedPaperDocs = dataset.paperStudents.filter((data) => {
+    if ((data.subject || '').trim().toUpperCase() !== normSubj) return false;
+    if (normPaper && (data.paperName || '').trim().toUpperCase() !== normPaper) return false;
+    return true;
   });
 
   // Sort matched paperStudents preserving original serialNo / roll ordering
@@ -227,47 +292,26 @@ export async function fetchMemoRollNumbers(params: {
     addRollIfUnique(docItem.rollNumber, docItem.serialNo);
   });
 
-  // 2. Secondary fallback/merge: practicalForms + formEnrollments
-  const pfSnap = await getDocs(collection(db, 'practicalForms'));
-  const matchingForms: PracticalForm[] = [];
-  pfSnap.forEach((d) => {
-    const f = { id: d.id, ...d.data() } as PracticalForm;
-    const formSess = (f.session || f.examYear || '').trim();
-    const formSem = normalizeSemester(f.semester);
-    const formCat = (f.subjectType || 'MJC').trim().toUpperCase();
-    if (formSess !== normSession || formSem !== normSem || formCat !== normCat) return;
-    if (normPaper && (f.paperName || '').trim().toUpperCase() !== normPaper) return;
-    matchingForms.push(f);
+  // 2. Secondary fallback/merge: cached practicalForms + formEnrollments
+  const matchingForms = dataset.matchingForms.filter((f) => {
+    if (normPaper && (f.paperName || '').trim().toUpperCase() !== normPaper) return false;
+    return true;
   });
 
-  if (matchingForms.length > 0) {
-    const enrollmentLists = await Promise.all(
-      matchingForms.map(async (form) => {
-        const enrSnap = await getDocs(
-          query(collection(db, 'formEnrollments'), where('practicalFormId', '==', form.id))
-        );
-        const rows: FormEnrollment[] = [];
-        enrSnap.forEach((d) => {
-          const enr = d.data() as FormEnrollment;
-          if (enr.status === 'removed') return;
-          const enrSubj = (enr.subject || form.subjectName || '').trim().toUpperCase();
-          if (enrSubj === normSubj) {
-            rows.push(enr);
-          }
-        });
-        rows.sort((a, b) =>
-          String(a.rollNumber).localeCompare(String(b.rollNumber), undefined, {
-            numeric: true,
-          })
-        );
-        return rows;
+  matchingForms.forEach((form) => {
+    const enrs = (dataset.enrollmentsByFormId[form.id] || []).filter((enr) => {
+      const enrSubj = (enr.subject || form.subjectName || '').trim().toUpperCase();
+      return enrSubj === normSubj;
+    });
+    enrs.sort((a, b) =>
+      String(a.rollNumber).localeCompare(String(b.rollNumber), undefined, {
+        numeric: true,
       })
     );
-
-    enrollmentLists.flat().forEach((enr) => {
+    enrs.forEach((enr) => {
       addRollIfUnique(enr.rollNumber);
     });
-  }
+  });
 
   return collected
     .map((item) => item.roll)

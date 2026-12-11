@@ -163,6 +163,23 @@ export interface PracticalFormSubjectAssignment {
   addedAt: string;
 }
 
+export type SubjectLockStatus = 'open' | 'locked' | 'unlocked';
+
+export interface SubjectLockEntry {
+  subjectKey: string;
+  subjectId?: string;
+  subjectCode?: string;
+  subjectName: string;
+  isLocked: boolean;
+  lockStatus: SubjectLockStatus;
+  submittedAt?: string;
+  submittedBy?: string;
+  unlockedAt?: string;
+  unlockedBy?: string;
+  unlockedByUid?: string;
+  reason?: string;
+}
+
 export interface MarksUnlockHistoryEntry {
   unlockedBy: string;
   unlockedByUid?: string;
@@ -170,6 +187,11 @@ export interface MarksUnlockHistoryEntry {
   previousSubmittedAt?: string;
   previousSubmittedBy?: string;
   reason?: string;
+  subjectKey?: string;
+  subjectId?: string;
+  subjectCode?: string;
+  subjectName?: string;
+  unlockScope?: 'subject' | 'form';
 }
 
 export interface PracticalForm {
@@ -188,6 +210,8 @@ export interface PracticalForm {
   subjectCode: string;
   subjectName: string; // Primary subject name
   subjectAssignments?: PracticalFormSubjectAssignment[]; // Multiple subjects assigned to this Incharge
+  subjectLocks?: Record<string, SubjectLockEntry>; // Independent subject-wise lock state
+  isGlobalMarksLocked?: boolean; // Explicit full-form lock set only by Admin or when all subjects locked
   inchargeName?: string; // Coordinator / Subject Incharge (e.g. "Kunal Singh")
   examinerName?: string; // Internal / External Examiner
   studentCount?: number; // Total enrolled / allotted students across active subjects

@@ -1,0 +1,108 @@
+{
+  "createdAt": "2026-12-11T07:27:11.488Z",
+  "totalFiles": 17,
+  "files": [
+    {
+      "originalPath": "src/components/PublicPracticalForm.tsx",
+      "backupPath": "backup_before_optimization_2026-12-10/src/components/PublicPracticalForm.tsx",
+      "bytes": 92171,
+      "sha256": "ea56d544fd91c021901cc45228c20e5673a2ff05fbb4ae1db7c5d30f165b817b"
+    },
+    {
+      "originalPath": "src/services/collegeService.ts",
+      "backupPath": "backup_before_optimization_2026-12-10/src/services/collegeService.ts",
+      "bytes": 100896,
+      "sha256": "3a383c66dc97922b2890e70a60519f708f4f5f4ad1aba03c12fec5358c6e003a"
+    },
+    {
+      "originalPath": "src/App.tsx",
+      "backupPath": "backup_before_optimization_2026-12-10/src/App.tsx",
+      "bytes": 35855,
+      "sha256": "b87c5280eb3a9c275c98aef0d38ee51418beb2cce2b7724940906d28836520d7"
+    },
+    {
+      "originalPath": "src/components/PracticalMarksGeneratorModule.tsx",
+      "backupPath": "backup_before_optimization_2026-12-10/src/components/PracticalMarksGeneratorModule.tsx",
+      "bytes": 64228,
+      "sha256": "34d148aced0d3e1a15f94e2d38c9cac1693d8aeb7ba3ebb9b9cb800a087cf2bc"
+    },
+    {
+      "originalPath": "src/services/practicalMarksGeneratorService.ts",
+      "backupPath": "backup_before_optimization_2026-12-10/src/services/practicalMarksGeneratorService.ts",
+      "bytes": 36840,
+      "sha256": "fa941c5ab59b30871457ef681776fee82e7b55c62adff95ec5b2c20d50c40021"
+    },
+    {
+      "originalPath": "src/components/ReportsModule.tsx",
+      "backupPath": "backup_before_optimization_2026-12-10/src/components/ReportsModule.tsx",
+      "bytes": 57878,
+      "sha256": "8ad59f3374ae5164c9bc458c0cfc6e989b506ba96f083e8d2e2af761e852f3cf"
+    },
+    {
+      "originalPath": "src/services/memoService.ts",
+      "backupPath": "backup_before_optimization_2026-12-10/src/services/memoService.ts",
+      "bytes": 11372,
+      "sha256": "3d77267b7c7939d1bc7d6a8d0cc9cc8b516df7fec5df2c3a3e5083f54b24929a"
+    },
+    {
+      "originalPath": "src/components/MemoSheetModule.tsx",
+      "backupPath": "backup_before_optimization_2026-12-10/src/components/MemoSheetModule.tsx",
+      "bytes": 54956,
+      "sha256": "a10cd6bbe2ac6dade952cf22a5119c48c6b501ef6a5bef616155e9c4c40f928f"
+    },
+    {
+      "originalPath": "src/components/MarksModule.tsx",
+      "backupPath": "backup_before_optimization_2026-12-10/src/components/MarksModule.tsx",
+      "bytes": 61458,
+      "sha256": "a09d04283a81abc8dfbab288cb6145d2b50a4edb8de87bf4904faf513aac85b8"
+    },
+    {
+      "originalPath": "src/lib/firebase.ts",
+      "backupPath": "backup_before_optimization_2026-12-10/src/lib/firebase.ts",
+      "bytes": 5462,
+      "sha256": "1f4fe70a37a10365f9acf9cdaf690e8c1571654796d2489cc1bf8e6fbd354c07"
+    },
+    {
+      "originalPath": "server/firestoreServer.ts",
+      "backupPath": "backup_before_optimization_2026-12-10/server/firestoreServer.ts",
+      "bytes": 19383,
+      "sha256": "56cc08d930ad0bdbe6e8abfe393cc8755cc0893faecb1c45101a2a5a7ec61da1"
+    },
+    {
+      "originalPath": "src/components/ExportCenterModule.tsx",
+      "backupPath": "backup_before_optimization_2026-12-10/src/components/ExportCenterModule.tsx",
+      "bytes": 19627,
+      "sha256": "e42e08fec798580c731ce7f7116ba2cdb13f0388e6514ee8b8866e3dde5a5390"
+    },
+    {
+      "originalPath": "src/components/ActivityLogsModule.tsx",
+      "backupPath": "backup_before_optimization_2026-12-10/src/components/ActivityLogsModule.tsx",
+      "bytes": 5716,
+      "sha256": "be18aabc74c6d73824c617f04ff9e9d42d698248978ed3ee5046e57c149108bc"
+    },
+    {
+      "originalPath": "src/components/AcademicSessionModule.tsx",
+      "backupPath": "backup_before_optimization_2026-12-10/src/components/AcademicSessionModule.tsx",
+      "bytes": 15814,
+      "sha256": "75e599caa10d2221dd60644138490edc4d6e66acd34037f8c6fd76ef65c99031"
+    },
+    {
+      "originalPath": "src/components/SemesterModule.tsx",
+      "backupPath": "backup_before_optimization_2026-12-10/src/components/SemesterModule.tsx",
+      "bytes": 16031,
+      "sha256": "ae18d612b42d3f7cc39bb124d4354d3444af6c95718ab54840590b0a95b9606e"
+    },
+    {
+      "originalPath": "src/components/StudentModule.tsx",
+      "backupPath": "backup_before_optimization_2026-12-10/src/components/StudentModule.tsx",
+      "bytes": 83561,
+      "sha256": "a27c5a27825fc98f7dd5a81172d85e7cac492300c5c293f375aa03b77ce29f5a"
+    },
+    {
+      "originalPath": "server/subjectUpdateSystemServer.ts",
+      "backupPath": "backup_before_optimization_2026-12-10/server/subjectUpdateSystemServer.ts",
+      "bytes": 130849,
+      "sha256": "9988389c5c7e792dd64ed25a6051e043e10babdb2f909117a9a3bdb1ee723cf4"
+    }
+  ]
+}

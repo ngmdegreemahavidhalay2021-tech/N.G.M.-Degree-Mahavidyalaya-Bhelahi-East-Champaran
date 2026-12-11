@@ -97,80 +97,100 @@ function buildDefaultSettings(now: string): SubjectUpdateSystemSettings {
   };
 }
 
+let cachedDefaultSettings: SubjectUpdateSystemSettings | null = null;
+let seedingDefaultsInFlight: Promise<SubjectUpdateSystemSettings> | null = null;
+
 /**
  * Seeds independent SUBJECT UPDATE defaults strictly into `subjectUpdate*` collections
  * on first initialization. Never reads or modifies existing ERP collections.
  */
-async function ensureDefaultsSeeded(): Promise<SubjectUpdateSystemSettings> {
-  const db = getDb();
-  const now = new Date().toISOString();
-  const settingsRef = doc(db, COLLECTIONS.settings, 'default');
-  const settingsSnap = await getDoc(settingsRef);
-
-  if (settingsSnap.exists()) {
-    return {
-      ...buildDefaultSettings(now),
-      ...(settingsSnap.data() as Partial<SubjectUpdateSystemSettings>),
-      id: 'default',
-    };
+async function ensureDefaultsSeeded(forceRefresh = false): Promise<SubjectUpdateSystemSettings> {
+  if (!forceRefresh && cachedDefaultSettings) {
+    return cachedDefaultSettings;
+  }
+  if (!forceRefresh && seedingDefaultsInFlight) {
+    return seedingDefaultsInFlight;
   }
 
-  const [sessSnap, semSnap, catSnap] = await Promise.all([
-    getDocs(collection(db, COLLECTIONS.sessions)),
-    getDocs(collection(db, COLLECTIONS.semesters)),
-    getDocs(collection(db, COLLECTIONS.categories)),
-  ]);
+  const run = async (): Promise<SubjectUpdateSystemSettings> => {
+    const db = getDb();
+    const now = new Date().toISOString();
+    const settingsRef = doc(db, COLLECTIONS.settings, 'default');
+    const settingsSnap = await getDoc(settingsRef);
 
-  const batch = writeBatch(db);
-
-  if (sessSnap.empty) {
-    for (const sessionName of DEFAULT_SESSIONS) {
-      const id = `susess_${sessionName.replace(/[^a-zA-Z0-9]/g, '_')}`;
-      const record: SubjectUpdateSession = {
-        id,
-        sessionName,
-        isActive: true,
-        createdAt: now,
-        updatedAt: now,
+    if (settingsSnap.exists()) {
+      const resolved: SubjectUpdateSystemSettings = {
+        ...buildDefaultSettings(now),
+        ...(settingsSnap.data() as Partial<SubjectUpdateSystemSettings>),
+        id: 'default',
       };
-      batch.set(doc(db, COLLECTIONS.sessions, id), record);
+      cachedDefaultSettings = resolved;
+      return resolved;
     }
-  }
 
-  if (semSnap.empty) {
-    for (const sem of DEFAULT_SEMESTERS) {
-      const record: SubjectUpdateSemester = {
-        id: sem.id,
-        semesterName: sem.semesterName,
-        order: sem.order,
-        isActive: true,
-        createdAt: now,
-        updatedAt: now,
-      };
-      batch.set(doc(db, COLLECTIONS.semesters, sem.id), record);
+    const [sessSnap, semSnap, catSnap] = await Promise.all([
+      getDocs(collection(db, COLLECTIONS.sessions)),
+      getDocs(collection(db, COLLECTIONS.semesters)),
+      getDocs(collection(db, COLLECTIONS.categories)),
+    ]);
+
+    const batch = writeBatch(db);
+
+    if (sessSnap.empty) {
+      for (const sessionName of DEFAULT_SESSIONS) {
+        const id = `susess_${sessionName.replace(/[^a-zA-Z0-9]/g, '_')}`;
+        const record: SubjectUpdateSession = {
+          id,
+          sessionName,
+          isActive: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        batch.set(doc(db, COLLECTIONS.sessions, id), record);
+      }
     }
-  }
 
-  if (catSnap.empty) {
-    for (const cat of DEFAULT_CATEGORIES) {
-      const record: SubjectUpdateCategory = {
-        id: cat.id,
-        code: cat.code,
-        label: cat.label,
-        description: cat.description,
-        isActive: true,
-        createdAt: now,
-        updatedAt: now,
-      };
-      batch.set(doc(db, COLLECTIONS.categories, cat.id), record);
+    if (semSnap.empty) {
+      for (const sem of DEFAULT_SEMESTERS) {
+        const record: SubjectUpdateSemester = {
+          id: sem.id,
+          semesterName: sem.semesterName,
+          order: sem.order,
+          isActive: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        batch.set(doc(db, COLLECTIONS.semesters, sem.id), record);
+      }
     }
-  }
 
-  const defaultSettings = buildDefaultSettings(now);
-  batch.set(settingsRef, defaultSettings);
+    if (catSnap.empty) {
+      for (const cat of DEFAULT_CATEGORIES) {
+        const record: SubjectUpdateCategory = {
+          id: cat.id,
+          code: cat.code,
+          label: cat.label,
+          description: cat.description,
+          isActive: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        batch.set(doc(db, COLLECTIONS.categories, cat.id), record);
+      }
+    }
 
-  await batch.commit();
-  return defaultSettings;
+    const defaultSettings = buildDefaultSettings(now);
+    batch.set(settingsRef, defaultSettings);
+
+    await batch.commit();
+    cachedDefaultSettings = defaultSettings;
+    return defaultSettings;
+  };
+
+  seedingDefaultsInFlight = run().finally(() => {
+    seedingDefaultsInFlight = null;
+  });
+  return seedingDefaultsInFlight;
 }
 
 async function getSystemSettingsOnly(): Promise<SubjectUpdateSystemSettings> {
@@ -958,6 +978,7 @@ export async function saveSubjectUpdateSystemSettingsServer(
   };
 
   await setDoc(doc(db, COLLECTIONS.settings, 'default'), updated);
+  cachedDefaultSettings = updated;
   return updated;
 }
 

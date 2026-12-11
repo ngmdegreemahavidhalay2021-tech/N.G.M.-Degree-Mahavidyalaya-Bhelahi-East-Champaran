@@ -1,0 +1,494 @@
+{
+  "generatedAt": "2026-12-11T06:40:46.632Z",
+  "projectId": "vast-archive-1dzcr",
+  "firestoreDatabaseId": "ai-studio-bf141177-705a-4793-b2bc-644ebb83d388",
+  "preExportLiveTotalDocuments": 8014,
+  "postExportLiveTotalDocuments": 8014,
+  "exportedTotalDocuments": 8014,
+  "allCountsVerified": true,
+  "discoveredCollectionsWithDocuments": [
+    {
+      "collectionPath": "academicPapers",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 8,
+      "sampleDocumentIds": [
+        "paper_2023_27_Semester_6_MIC_MIC_8",
+        "paper_2023_27_Semester_6_MIC_MIC_9",
+        "paper_2023_27_Semester_6_MJC_MJC_10",
+        "paper_2023_27_Semester_6_MJC_MJC_11",
+        "paper_2023_27_Semester_6_MJC_MJC_12"
+      ]
+    },
+    {
+      "collectionPath": "academicSemesters",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 8,
+      "sampleDocumentIds": [
+        "sem_1",
+        "sem_2",
+        "sem_3",
+        "sem_4",
+        "sem_5"
+      ]
+    },
+    {
+      "collectionPath": "academicSessions",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 4,
+      "sampleDocumentIds": [
+        "sess_2023_27",
+        "sess_2024_28",
+        "sess_2025_29",
+        "sess_2026_30"
+      ]
+    },
+    {
+      "collectionPath": "activityLogs",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 1076,
+      "sampleDocumentIds": [
+        "log_1793346872369_jrjg",
+        "log_1793346872926_ro1c",
+        "log_1793346873259_1g5a",
+        "log_1793346873594_7o03",
+        "log_1793346873885_s1vm"
+      ]
+    },
+    {
+      "collectionPath": "admins",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 1,
+      "sampleDocumentIds": [
+        "admin_ngm_principal"
+      ]
+    },
+    {
+      "collectionPath": "deletionAuditLogs",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 3,
+      "sampleDocumentIds": [
+        "del_audit_1796724458461_3da7106a",
+        "del_audit_1796970132935_971c2c07",
+        "del_audit_1796970185315_b6712866"
+      ]
+    },
+    {
+      "collectionPath": "departments",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 3,
+      "sampleDocumentIds": [
+        "dept_geo_1793785343418",
+        "dept_psy_1793512302821",
+        "dept_sci_1793512030916"
+      ]
+    },
+    {
+      "collectionPath": "formEnrollments",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 2252,
+      "sampleDocumentIds": [
+        "enr_form_1793346874921_jsga_std_dept_cs_1793346871619_24CS001",
+        "enr_form_1793346874921_jsga_std_dept_cs_1793346871619_24CS002",
+        "enr_form_1793346874921_jsga_std_dept_cs_1793346871619_24CS003",
+        "enr_form_1793346874921_jsga_std_dept_cs_1793346871619_24CS004",
+        "enr_form_1793346874921_jsga_std_dept_cs_1793346871619_24CS005"
+      ]
+    },
+    {
+      "collectionPath": "marks",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 1514,
+      "sampleDocumentIds": [
+        "mark_form_1793346874921_jsga_std_dept_cs_1793346871619_24CS001",
+        "mark_form_1793346874921_jsga_std_dept_cs_1793346871619_24CS002",
+        "mark_form_1793346874921_jsga_std_dept_cs_1793346871619_24CS003",
+        "mark_form_1793346874921_jsga_std_dept_cs_1793346871619_24CS004",
+        "mark_form_1793346874921_jsga_std_dept_cs_1793346871619_24CS005"
+      ]
+    },
+    {
+      "collectionPath": "memoSheetConfigs",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 17,
+      "sampleDocumentIds": [
+        "memo_2025_29_Semester_2_MDC_GEOGRAPHY",
+        "memo_2025_29_Semester_2_MDC_HOME_SCIENCE",
+        "memo_2025_29_Semester_2_MDC_PSYCHOLOGY",
+        "memo_2025_29_Semester_2_MIC_BOTANY",
+        "memo_2025_29_Semester_2_MIC_CHEMISTRY"
+      ]
+    },
+    {
+      "collectionPath": "paperStudents",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 3064,
+      "sampleDocumentIds": [
+        "std_2023_27_Semester_6_MIC_MIC_8_233170401002",
+        "std_2023_27_Semester_6_MIC_MIC_8_233170401012",
+        "std_2023_27_Semester_6_MIC_MIC_8_233170401019",
+        "std_2023_27_Semester_6_MIC_MIC_8_233170401026",
+        "std_2023_27_Semester_6_MIC_MIC_8_233170406006"
+      ]
+    },
+    {
+      "collectionPath": "practicalForms",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 10,
+      "sampleDocumentIds": [
+        "form_1794285972114_0wk0",
+        "form_1794286157578_ss65",
+        "form_1794286198351_xbfb",
+        "form_1794287434548_guis",
+        "form_1794287489954_9cyg"
+      ]
+    },
+    {
+      "collectionPath": "practicalSubjects",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 7,
+      "sampleDocumentIds": [
+        "psubj_botany",
+        "psubj_chemistry",
+        "psubj_geography",
+        "psubj_home_science",
+        "psubj_physics"
+      ]
+    },
+    {
+      "collectionPath": "students",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 10,
+      "sampleDocumentIds": [
+        "std_dept_bca_1793349667041_24BCA101",
+        "std_dept_bca_1793349667041_24BCA102",
+        "std_dept_bca_1793349667041_24BCA103",
+        "std_dept_cs_1793349666372_24CS001",
+        "std_dept_cs_1793349666372_24CS002"
+      ]
+    },
+    {
+      "collectionPath": "subjects",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 6,
+      "sampleDocumentIds": [
+        "subj_che_1793512119212",
+        "subj_geo_1793512352671",
+        "subj_hsci_1793512255479",
+        "subj_phy_1793512163032",
+        "subj_psy_1793512398479"
+      ]
+    },
+    {
+      "collectionPath": "subjectUpdateCategories",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 6,
+      "sampleDocumentIds": [
+        "sucat_mwq7etrd_oybuo",
+        "sucat_mwq7fc0g_iway0",
+        "sucat_mwq7fp1r_1mrgx",
+        "sucat_mwq7g2u4_hc6dk",
+        "sucat_mwq7gek6_g0v0m"
+      ]
+    },
+    {
+      "collectionPath": "subjectUpdateDepartments",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 2,
+      "sampleDocumentIds": [
+        "sudept_mwq8jinh_scrsp",
+        "sudept_mwta7z55_18mlo"
+      ]
+    },
+    {
+      "collectionPath": "subjectUpdateLogs",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 2,
+      "sampleDocumentIds": [
+        "sulog_1795252056368_c0f30ebc",
+        "sulog_1795252056816_9882c17b"
+      ]
+    },
+    {
+      "collectionPath": "subjectUpdateSemesters",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 8,
+      "sampleDocumentIds": [
+        "susem_1",
+        "susem_2",
+        "susem_3",
+        "susem_4",
+        "susem_5"
+      ]
+    },
+    {
+      "collectionPath": "subjectUpdateSessions",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 4,
+      "sampleDocumentIds": [
+        "susess_2023_27",
+        "susess_2024_28",
+        "susess_2025_29",
+        "susess_2026_30"
+      ]
+    },
+    {
+      "collectionPath": "subjectUpdateSubjects",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 6,
+      "sampleDocumentIds": [
+        "susubj_mwta8q1j_2of27",
+        "susubj_mwtaab9e_ic8ws",
+        "susubj_mwtaei6q_gp1fj",
+        "susubj_mwtaf3n9_w6y63",
+        "susubj_mwtafpvg_5qhao"
+      ]
+    },
+    {
+      "collectionPath": "subjectUpdateSystemSettings",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 1,
+      "sampleDocumentIds": [
+        "default"
+      ]
+    },
+    {
+      "collectionPath": "systemSettings",
+      "isSubcollection": false,
+      "parentCollectionPath": null,
+      "documentCount": 2,
+      "sampleDocumentIds": [
+        "appearance",
+        "bootstrap"
+      ]
+    }
+  ],
+  "allKnownCollectionsVerification": [
+    {
+      "collection": "academicPapers",
+      "exportedCount": 8,
+      "livePreOrPostCount": 8,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "academicSemesters",
+      "exportedCount": 8,
+      "livePreOrPostCount": 8,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "academicSessions",
+      "exportedCount": 4,
+      "livePreOrPostCount": 4,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "activityLogs",
+      "exportedCount": 1076,
+      "livePreOrPostCount": 1076,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "admins",
+      "exportedCount": 1,
+      "livePreOrPostCount": 1,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "deletionAuditLogs",
+      "exportedCount": 3,
+      "livePreOrPostCount": 3,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "departments",
+      "exportedCount": 3,
+      "livePreOrPostCount": 3,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "examinerAssignments",
+      "exportedCount": 0,
+      "livePreOrPostCount": 0,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "formEnrollments",
+      "exportedCount": 2252,
+      "livePreOrPostCount": 2252,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "marks",
+      "exportedCount": 1514,
+      "livePreOrPostCount": 1514,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "memoSheetConfigs",
+      "exportedCount": 17,
+      "livePreOrPostCount": 17,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "paperStudents",
+      "exportedCount": 3064,
+      "livePreOrPostCount": 3064,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "practicalForms",
+      "exportedCount": 10,
+      "livePreOrPostCount": 10,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "practicalMarksFmSettings",
+      "exportedCount": 0,
+      "livePreOrPostCount": 0,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "practicalSubjects",
+      "exportedCount": 7,
+      "livePreOrPostCount": 7,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "practical_exams",
+      "exportedCount": 0,
+      "livePreOrPostCount": 0,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "students",
+      "exportedCount": 10,
+      "livePreOrPostCount": 10,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateCategories",
+      "exportedCount": 6,
+      "livePreOrPostCount": 6,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateCombinations",
+      "exportedCount": 0,
+      "livePreOrPostCount": 0,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateDepartments",
+      "exportedCount": 2,
+      "livePreOrPostCount": 2,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateLogs",
+      "exportedCount": 2,
+      "livePreOrPostCount": 2,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateNepConfigs",
+      "exportedCount": 0,
+      "livePreOrPostCount": 0,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateSelectionForms",
+      "exportedCount": 0,
+      "livePreOrPostCount": 0,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateSemesters",
+      "exportedCount": 8,
+      "livePreOrPostCount": 8,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateSessions",
+      "exportedCount": 4,
+      "livePreOrPostCount": 4,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateStaff",
+      "exportedCount": 0,
+      "livePreOrPostCount": 0,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateStaffAssignments",
+      "exportedCount": 0,
+      "livePreOrPostCount": 0,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateStudentGroups",
+      "exportedCount": 0,
+      "livePreOrPostCount": 0,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateStudents",
+      "exportedCount": 0,
+      "livePreOrPostCount": 0,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateSubjects",
+      "exportedCount": 6,
+      "livePreOrPostCount": 6,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateSystemSettings",
+      "exportedCount": 1,
+      "livePreOrPostCount": 1,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjectUpdateWorkAllocations",
+      "exportedCount": 0,
+      "livePreOrPostCount": 0,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "subjects",
+      "exportedCount": 6,
+      "livePreOrPostCount": 6,
+      "verifiedMatch": true
+    },
+    {
+      "collection": "systemSettings",
+      "exportedCount": 2,
+      "livePreOrPostCount": 2,
+      "verifiedMatch": true
+    }
+  ],
+  "failedOrInaccessibleCollections": []
+}

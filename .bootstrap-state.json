@@ -1,8 +1,11 @@
 {
   "isBootstrapped": true,
-  "institutionName": "NGM DEGREE COLLEGE, BHELAHI",
-  "adminUsername": "ngm_principal",
-  "adminEmail": "ngmdegreemahavidhalay2021@gmail.com",
-  "adminUid": "admin_ngm_principal",
-  "bootstrappedAt": "2026-10-31T08:53:00.345Z"
+  "institutionName": "Updated College Name",
+  "adminUsername": "admin1",
+  "adminEmail": "updated@ngm.edu",
+  "adminUid": "admin_admin1",
+  "bootstrappedAt": "2026-12-11T07:55:20.127Z",
+  "adminPasswordHash": "salt:hash",
+  "updatedAt": "2026-12-11T07:55:20.128Z",
+  "email": "updated@ngm.edu"
 }
