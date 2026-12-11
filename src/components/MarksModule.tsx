@@ -22,6 +22,7 @@ import {
 import confetti from 'canvas-confetti';
 import {
   PracticalForm,
+  PracticalFormSubjectAssignment,
   FormEnrollment,
   MarksRecord,
   Student,
@@ -39,6 +40,12 @@ import {
   updatePracticalForm,
   unlockFormMarksAsAdmin,
   isPracticalFormMarksLocked,
+  isPracticalFormSubjectLocked,
+  isSubjectAdminUnlocked,
+  hasAnyLockedOrUnlockedSubjects,
+  getLockedSubjectsSummary,
+  getFormActiveSubjects,
+  resolveSubjectLockKey,
   getStudents,
   calculateResultStatus,
   subscribeToFormMarks,
@@ -92,21 +99,52 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
   const [enrolSearch, setEnrolSearch] = useState('');
   const [selectedToEnrol, setSelectedToEnrol] = useState<Set<string>>(new Set());
 
+  // Subject filter for multi-subject practical forms
+  const [selectedSubject, setSelectedSubject] = useState<string>('ALL');
+
   // Admin Marks Unlock Modal & History state
   const [unlockTargetForm, setUnlockTargetForm] = useState<PracticalForm | null>(null);
+  const [unlockTargetChoice, setUnlockTargetChoice] = useState<string>('__ALL__');
   const [unlocking, setUnlocking] = useState(false);
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlockSuccessMsg, setUnlockSuccessMsg] = useState<string | null>(null);
   const [showUnlockHistory, setShowUnlockHistory] = useState(false);
 
   const currentForm = forms.find((f) => f.id === activeFormId);
+  const currentActiveSubjects = currentForm ? getFormActiveSubjects(currentForm) : [];
+  const currentLockSummary = getLockedSubjectsSummary(currentForm);
   const isCurrentFormLocked = isPracticalFormMarksLocked(currentForm);
-  const isCurrentFormUnlocked = Boolean(
-    currentForm && !isCurrentFormLocked && currentForm.marksLockStatus === 'unlocked'
-  );
+  const selectedSubjectAssignment =
+    selectedSubject !== 'ALL'
+      ? currentActiveSubjects.find(
+          (s) => s.subjectName.trim().toUpperCase() === selectedSubject.trim().toUpperCase()
+        )
+      : undefined;
+  const isSelectedSubjectLocked =
+    selectedSubject !== 'ALL'
+      ? isPracticalFormSubjectLocked(currentForm, selectedSubjectAssignment || selectedSubject)
+      : isCurrentFormLocked;
+  const isSelectedSubjectUnlocked =
+    selectedSubject !== 'ALL'
+      ? isSubjectAdminUnlocked(currentForm, selectedSubjectAssignment || selectedSubject)
+      : Boolean(
+          currentForm &&
+            !isCurrentFormLocked &&
+            (currentForm.marksLockStatus === 'unlocked' || currentLockSummary.unlockedCount > 0)
+        );
+  const isCurrentFormUnlocked = isSelectedSubjectUnlocked;
   const submittedOrUnlockedForms = forms.filter(
-    (f) => isPracticalFormMarksLocked(f) || f.marksLockStatus === 'unlocked'
+    (f) => isPracticalFormMarksLocked(f) || hasAnyLockedOrUnlockedSubjects(f)
   );
+
+  const getEnrollmentSubject = (enr: Pick<FormEnrollment, 'subject'>): string =>
+    (enr.subject || currentForm?.subjectName || '').trim().toUpperCase();
+
+  const isEnrollmentSubjectLocked = (enr: Pick<FormEnrollment, 'subject'>): boolean => {
+    if (!currentForm) return false;
+    const subj = getEnrollmentSubject(enr);
+    return isPracticalFormSubjectLocked(currentForm, subj || currentForm.subjectName);
+  };
 
   useEffect(() => {
     if (!forms.some((f) => f.id === activeFormId)) {
@@ -115,6 +153,12 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
       }
     }
   }, [forms, activeFormId]);
+
+  useEffect(() => {
+    setSelectedSubject('ALL');
+    setSelectedIndivStudent(null);
+    setCurrentPage(1);
+  }, [activeFormId]);
 
   const dirtyStudentIdsRef = React.useRef<Set<string>>(new Set());
 
@@ -125,19 +169,36 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
   ) => {
     setInputMap((prev) => {
       const map: Record<string, { marks: string; isPresent: boolean; remarks: string }> = {};
-      const savedByStudent = new Map(mrks.map((m) => [m.studentId, m]));
-      const savedByRoll = new Map(
-        mrks.filter((m) => m.rollNumber).map((m) => [m.rollNumber.trim().toUpperCase(), m])
-      );
+      const savedByStudentSubject = new Map<string, MarksRecord>();
+      const savedByStudent = new Map<string, MarksRecord>();
+      const savedByRollSubject = new Map<string, MarksRecord>();
+      const savedByRoll = new Map<string, MarksRecord>();
+
+      mrks.forEach((m) => {
+        const mSubj = (m.subject || '').trim().toUpperCase();
+        if (m.studentId) {
+          savedByStudent.set(m.studentId, m);
+          if (mSubj) savedByStudentSubject.set(`${m.studentId}__${mSubj}`, m);
+        }
+        if (m.rollNumber) {
+          const rUpper = m.rollNumber.trim().toUpperCase();
+          savedByRoll.set(rUpper, m);
+          if (mSubj) savedByRollSubject.set(`${rUpper}__${mSubj}`, m);
+        }
+      });
 
       enrs.forEach((e) => {
         if (preserveDirty && dirtyStudentIdsRef.current.has(e.studentId) && prev[e.studentId]) {
           map[e.studentId] = prev[e.studentId];
           return;
         }
+        const eSubj = (e.subject || currentForm?.subjectName || '').trim().toUpperCase();
+        const rUpper = e.rollNumber.trim().toUpperCase();
         const saved =
+          (eSubj ? savedByStudentSubject.get(`${e.studentId}__${eSubj}`) : undefined) ||
+          (eSubj ? savedByRollSubject.get(`${rUpper}__${eSubj}`) : undefined) ||
           savedByStudent.get(e.studentId) ||
-          savedByRoll.get(e.rollNumber.trim().toUpperCase()) ||
+          savedByRoll.get(rUpper) ||
           (e.studentId ? savedByRoll.get(e.studentId.trim().toUpperCase()) : undefined);
 
         if (saved) {
@@ -209,8 +270,9 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
   }, [activeFormId]);
 
   // Bulk Mark Input Change with validation
-  const handleBulkMarkChange = (studentId: string, val: string) => {
-    if (!currentForm || isCurrentFormLocked) return;
+  const handleBulkMarkChange = (enr: FormEnrollment, val: string) => {
+    if (!currentForm || isEnrollmentSubjectLocked(enr)) return;
+    const studentId = enr.studentId;
 
     // Check decimal configuration
     if (!currentForm.allowDecimals && val.includes('.')) {
@@ -239,8 +301,9 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
     setHasUnsavedChanges(true);
   };
 
-  const handleBulkAttendanceToggle = (studentId: string) => {
-    if (isCurrentFormLocked) return;
+  const handleBulkAttendanceToggle = (enr: FormEnrollment) => {
+    if (isEnrollmentSubjectLocked(enr)) return;
+    const studentId = enr.studentId;
     dirtyStudentIdsRef.current.add(studentId);
     setInputMap((prev) => {
       const current = prev[studentId] || { marks: '', isPresent: true, remarks: '' };
@@ -257,8 +320,9 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
     setHasUnsavedChanges(true);
   };
 
-  const handleBulkRemarksChange = (studentId: string, remarks: string) => {
-    if (isCurrentFormLocked) return;
+  const handleBulkRemarksChange = (enr: FormEnrollment, remarks: string) => {
+    if (isEnrollmentSubjectLocked(enr)) return;
+    const studentId = enr.studentId;
     dirtyStudentIdsRef.current.add(studentId);
     setInputMap((prev) => ({
       ...prev,
@@ -272,7 +336,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
 
   // Save Modified Bulk Marks (Dirty-Only)
   const handleSaveBulk = async () => {
-    if (!currentForm || isCurrentFormLocked) return;
+    if (!currentForm || isSelectedSubjectLocked) return;
 
     try {
       setSaving(true);
@@ -287,15 +351,24 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
       }
 
       const dirtySet = new Set(dirtyIds);
-      const targetEnrollments = enrollments.filter((enr) => dirtySet.has(enr.studentId));
+      const targetEnrollments = enrollments.filter(
+        (enr) => dirtySet.has(enr.studentId) && !isEnrollmentSubjectLocked(enr)
+      );
+      if (targetEnrollments.length === 0) {
+        alert('All modified rows belong to locked subjects.');
+        return;
+      }
+
       const recordsToSave = targetEnrollments.map((enr) => {
         const input = inputMap[enr.studentId] || { marks: '', isPresent: true, remarks: '' };
         const numMarks = input.marks !== '' ? Number(input.marks) : null;
+        const rowSubj = getEnrollmentSubject(enr);
 
         return {
           studentId: enr.studentId,
           rollNumber: enr.rollNumber,
           studentName: enr.studentName,
+          subject: rowSubj || undefined,
           marksObtained: input.isPresent ? numMarks : null,
           isPresent: input.isPresent,
           remarks: input.remarks,
@@ -303,9 +376,10 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
         };
       });
 
-      await saveBulkMarks(currentForm.id, recordsToSave, 'Administrator');
-      dirtyIds.forEach((id) => dirtyStudentIdsRef.current.delete(id));
-      setHasUnsavedChanges(false);
+      const scopedSubj = selectedSubject !== 'ALL' ? selectedSubject : undefined;
+      await saveBulkMarks(currentForm.id, recordsToSave, 'Administrator', scopedSubj);
+      targetEnrollments.forEach((enr) => dirtyStudentIdsRef.current.delete(enr.studentId));
+      setHasUnsavedChanges(dirtyStudentIdsRef.current.size > 0);
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 2500);
       onRefresh();
@@ -332,7 +406,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
   };
 
   const handleSaveIndividual = async () => {
-    if (!currentForm || !selectedIndivStudent || isCurrentFormLocked) return;
+    if (!currentForm || !selectedIndivStudent || isEnrollmentSubjectLocked(selectedIndivStudent)) return;
 
     const numMarks = indivMarks !== '' ? Number(indivMarks) : null;
 
@@ -355,18 +429,23 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
       setSaving(true);
       const minPass = currentForm.minPassingMarks ?? Math.round(currentForm.maxMarks * 0.33);
       const resStatus = calculateResultStatus(indivPresent ? numMarks : null, indivPresent, minPass);
+      const subjName = getEnrollmentSubject(selectedIndivStudent);
 
-      await saveSingleMark({
-        practicalFormId: currentForm.id,
-        studentId: selectedIndivStudent.studentId,
-        rollNumber: selectedIndivStudent.rollNumber,
-        studentName: selectedIndivStudent.studentName,
-        marksObtained: indivPresent ? numMarks : null,
-        isPresent: indivPresent,
-        remarks: indivRemarks,
-        resultStatus: resStatus,
-        updatedBy: 'Administrator (Individual Mode)',
-      });
+      await saveSingleMark(
+        {
+          practicalFormId: currentForm.id,
+          studentId: selectedIndivStudent.studentId,
+          rollNumber: selectedIndivStudent.rollNumber,
+          studentName: selectedIndivStudent.studentName,
+          subject: subjName || undefined,
+          marksObtained: indivPresent ? numMarks : null,
+          isPresent: indivPresent,
+          remarks: indivRemarks,
+          resultStatus: resStatus,
+          updatedBy: 'Administrator (Individual Mode)',
+        },
+        subjName || undefined
+      );
 
       dirtyStudentIdsRef.current.delete(selectedIndivStudent.studentId);
       // Synchronize in inputMap immediately
@@ -389,16 +468,27 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
     }
   };
 
-  // Reset All Marks in Form
+  // Reset All Marks in Form (or active subject)
   const handleResetMarks = async () => {
-    if (!currentForm || isCurrentFormLocked) return;
+    if (!currentForm || isSelectedSubjectLocked) return;
+    if (selectedSubject === 'ALL' && currentLockSummary.lockedCount > 0) {
+      alert(
+        'One or more subjects in this form are locked. Please select a specific unlocked subject tab to reset only that subject, or unlock the locked subjects first.'
+      );
+      return;
+    }
+
+    const scopeLabel = selectedSubject !== 'ALL' ? `subject "${selectedSubject}" in ` : '';
     const ok = window.confirm(
-      `Reset all marks in "${currentForm.title}"?\nAll entered scores will be cleared. This action cannot be undone.`
+      `Reset all marks in ${scopeLabel}"${currentForm.title}"?\nAll entered scores will be cleared. This action cannot be undone.`
     );
     if (!ok) return;
 
     try {
-      await resetFormMarks(currentForm.id);
+      await resetFormMarks(
+        currentForm.id,
+        selectedSubject !== 'ALL' ? selectedSubject : undefined
+      );
       onRefresh();
     } catch (err: any) {
       alert(err.message || 'Failed to reset marks');
@@ -418,9 +508,21 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
   };
 
   // Admin Unlock Submitted Marks Handlers
-  const handleOpenUnlockModal = (form: PracticalForm) => {
+  const handleOpenUnlockModal = (
+    form: PracticalForm,
+    subjectTarget?: PracticalFormSubjectAssignment | string | null
+  ) => {
     setActiveFormId(form.id);
     setUnlockError(null);
+    const summary = getLockedSubjectsSummary(form);
+    if (subjectTarget) {
+      const key = resolveSubjectLockKey(subjectTarget, form);
+      setUnlockTargetChoice(key);
+    } else if (summary.lockedSubjects.length > 0) {
+      setUnlockTargetChoice(resolveSubjectLockKey(summary.lockedSubjects[0], form));
+    } else {
+      setUnlockTargetChoice('__ALL__');
+    }
     setUnlockTargetForm(form);
   };
 
@@ -434,19 +536,39 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
       return;
     }
 
+    const activeSubjs = getFormActiveSubjects(unlockTargetForm);
+    const isUnlockAll = unlockTargetChoice === '__ALL__' || activeSubjs.length <= 1;
+    const chosenSubj = !isUnlockAll
+      ? activeSubjs.find((s) => resolveSubjectLockKey(s, unlockTargetForm) === unlockTargetChoice)
+      : undefined;
+
     try {
       setUnlocking(true);
       setUnlockError(null);
-      const res = await unlockFormMarksAsAdmin(unlockTargetForm.id, token);
+      const res = await unlockFormMarksAsAdmin(
+        unlockTargetForm.id,
+        token,
+        isUnlockAll
+          ? { unlockAll: true }
+          : chosenSubj
+          ? {
+              subjectKey: resolveSubjectLockKey(chosenSubj, unlockTargetForm),
+              subjectId: chosenSubj.subjectId,
+              subjectCode: chosenSubj.subjectCode,
+              subjectName: chosenSubj.subjectName,
+            }
+          : { unlockAll: true }
+      );
       if (!res.success) {
         setUnlockError(res.error || 'Failed to unlock marks editing.');
         return;
       }
 
       const unlockedTitle = unlockTargetForm.title;
+      const unlockedLabel = chosenSubj ? ` (${chosenSubj.subjectName})` : '';
       setUnlockTargetForm(null);
       setUnlockSuccessMsg(
-        `Marks unlocked for "${unlockedTitle}". Status changed from MARKS LOCKED to MARKS UNLOCKED.`
+        `Marks unlocked for "${unlockedTitle}"${unlockedLabel}. Status changed to MARKS UNLOCKED while other subjects kept their existing lock status.`
       );
       setTimeout(() => setUnlockSuccessMsg(null), 4500);
       onRefresh();
@@ -503,8 +625,15 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
     }
   };
 
-  // Filtered Table rows
-  const filteredEnrollments = enrollments.filter((e) => {
+  // Filtered Table rows (subject-scoped when a specific subject tab is chosen)
+  const subjectScopedEnrollments =
+    selectedSubject === 'ALL'
+      ? enrollments
+      : enrollments.filter(
+          (e) => getEnrollmentSubject(e) === selectedSubject.trim().toUpperCase()
+        );
+
+  const filteredEnrollments = subjectScopedEnrollments.filter((e) => {
     const matchesSearch =
       e.rollNumber.toLowerCase().includes(tableSearch.toLowerCase()) ||
       e.studentName.toLowerCase().includes(tableSearch.toLowerCase());
@@ -521,12 +650,12 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
   const totalPages = Math.ceil(filteredEnrollments.length / pageSize) || 1;
   const paginatedRows = filteredEnrollments.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
-  // Compute live statistics
+  // Compute live statistics (for current subject view or entire form)
   let evaluatedCount = 0;
   let absentCount = 0;
   let pendingCount = 0;
 
-  enrollments.forEach((e) => {
+  subjectScopedEnrollments.forEach((e) => {
     const inp = inputMap[e.studentId];
     if (!inp) pendingCount++;
     else if (!inp.isPresent) absentCount++;
@@ -551,9 +680,12 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
               >
                 {forms.map((f) => {
                   const locked = isPracticalFormMarksLocked(f);
-                  const unlocked = !locked && f.marksLockStatus === 'unlocked';
+                  const lockSummary = getLockedSubjectsSummary(f);
+                  const unlocked = !locked && (f.marksLockStatus === 'unlocked' || lockSummary.unlockedCount > 0);
                   const statusLabel = locked
                     ? 'MARKS LOCKED'
+                    : lockSummary.total > 1 && lockSummary.lockedCount > 0
+                    ? `${lockSummary.lockedCount}/${lockSummary.total} SUBJ LOCKED`
                     : unlocked
                     ? 'MARKS UNLOCKED'
                     : f.status.toUpperCase();
@@ -565,15 +697,25 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                 })}
               </select>
 
-              {isCurrentFormLocked && currentForm && (
+              {(isSelectedSubjectLocked || currentLockSummary.lockedCount > 0) && currentForm && (
                 <button
                   type="button"
-                  onClick={() => handleOpenUnlockModal(currentForm)}
+                  onClick={() =>
+                    handleOpenUnlockModal(
+                      currentForm,
+                      selectedSubjectAssignment ||
+                        (selectedSubject !== 'ALL' ? selectedSubject : undefined)
+                    )
+                  }
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold uppercase tracking-wider bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/40 transition-all cursor-pointer shadow-sm"
-                  title="Click to unlock marks editing for this form"
+                  title="Click to unlock marks editing for a subject or form"
                 >
                   <Lock className="w-3.5 h-3.5 text-rose-400" />
-                  <span>MARKS LOCKED</span>
+                  <span>
+                    {isSelectedSubjectLocked
+                      ? 'MARKS LOCKED'
+                      : `${currentLockSummary.lockedCount}/${currentLockSummary.total} LOCKED`}
+                  </span>
                 </button>
               )}
 
@@ -652,6 +794,75 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
           </div>
         </div>
 
+        {/* Multi-Subject Independent Lock Filter Bar */}
+        {currentForm && currentActiveSubjects.length > 1 && (
+          <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+              Subjects ({currentActiveSubjects.length}):
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedSubject('ALL');
+                setCurrentPage(1);
+              }}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                selectedSubject === 'ALL'
+                  ? 'bg-blue-600 text-white border-blue-500'
+                  : 'bg-slate-950 text-slate-300 border-slate-800 hover:border-slate-700'
+              }`}
+            >
+              All Subjects ({enrollments.length})
+            </button>
+            {currentActiveSubjects.map((subj) => {
+              const subjUpper = subj.subjectName.trim().toUpperCase();
+              const isSelected = selectedSubject.trim().toUpperCase() === subjUpper;
+              const subjLocked = isPracticalFormSubjectLocked(currentForm, subj);
+              const subjUnlocked = isSubjectAdminUnlocked(currentForm, subj);
+              const count = enrollments.filter(
+                (e) => getEnrollmentSubject(e) === subjUpper
+              ).length;
+              return (
+                <div
+                  key={subjUpper}
+                  className={`inline-flex items-center rounded-lg border text-[11px] font-bold overflow-hidden ${
+                    isSelected
+                      ? 'bg-blue-600/20 border-blue-500 text-blue-200'
+                      : 'bg-slate-950 border-slate-800 text-slate-300'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSubject(subjUpper);
+                      setCurrentPage(1);
+                    }}
+                    className="px-2.5 py-1 inline-flex items-center gap-1.5 hover:text-white cursor-pointer"
+                  >
+                    {subjLocked ? (
+                      <Lock className="w-3 h-3 text-rose-400 shrink-0" />
+                    ) : subjUnlocked ? (
+                      <Unlock className="w-3 h-3 text-emerald-400 shrink-0" />
+                    ) : null}
+                    <span>{subjUpper}</span>
+                    <span className="font-mono text-[10px] opacity-75">({count})</span>
+                  </button>
+                  {subjLocked && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenUnlockModal(currentForm, subj)}
+                      className="px-2 py-1 bg-rose-500/20 hover:bg-rose-500/35 text-rose-300 border-l border-rose-500/30 text-[10px] uppercase cursor-pointer"
+                      title={`Unlock ${subjUpper} only`}
+                    >
+                      Unlock
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         {/* All Finally Submitted / Unlocked Forms Status Strip */}
         {submittedOrUnlockedForms.length > 0 && (
           <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center gap-2">
@@ -660,6 +871,8 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
             </span>
             {submittedOrUnlockedForms.map((f) => {
               const locked = isPracticalFormMarksLocked(f);
+              const summary = getLockedSubjectsSummary(f);
+              const hasPartialLocks = !locked && summary.lockedCount > 0;
               const isSelected = f.id === currentForm?.id;
               return (
                 <div
@@ -678,15 +891,19 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                   >
                     {f.subjectCode} — {f.title}
                   </button>
-                  {locked ? (
+                  {locked || hasPartialLocks ? (
                     <button
                       type="button"
                       onClick={() => handleOpenUnlockModal(f)}
                       className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 cursor-pointer"
-                      title="Click to unlock marks editing for this form"
+                      title="Click to unlock locked subject(s)"
                     >
                       <Lock className="w-3 h-3" />
-                      <span>MARKS LOCKED</span>
+                      <span>
+                        {locked
+                          ? 'MARKS LOCKED'
+                          : `${summary.lockedCount}/${summary.total} LOCKED`}
+                      </span>
                     </button>
                   ) : (
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
@@ -724,6 +941,11 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                 >
                   <span>
                     Unlocked by <strong className="text-slate-200">{entry.unlockedBy}</strong>
+                    {entry.unlockScope === 'subject' && entry.subjectName
+                      ? ` • Subject: ${entry.subjectName}`
+                      : entry.unlockScope === 'form'
+                      ? ' • Scope: Entire Form'
+                      : ''}
                     {entry.previousSubmittedBy ? ` (previously submitted by ${entry.previousSubmittedBy})` : ''}
                   </span>
                   <span className="font-mono text-slate-500">
@@ -740,7 +962,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
         <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl">
           <span className="text-[10px] uppercase font-bold text-slate-500 block">Enrolled Candidates</span>
-          <strong className="text-base font-bold text-slate-100 font-mono">{enrollments.length}</strong>
+          <strong className="text-base font-bold text-slate-100 font-mono">{subjectScopedEnrollments.length}</strong>
         </div>
         <div className="p-3 bg-slate-900 border border-slate-800 rounded-xl">
           <span className="text-[10px] uppercase font-bold text-emerald-400 block">Marks Recorded</span>
@@ -763,12 +985,14 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
         </div>
       )}
 
-      {isCurrentFormLocked && currentForm && (
+      {isSelectedSubjectLocked && currentForm && (
         <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-200 text-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Lock className="w-4 h-4 text-rose-400 shrink-0" />
             <span>
-              <strong>MARKS LOCKED</strong>
+              <strong>
+                {selectedSubject !== 'ALL' ? `${selectedSubject} MARKS LOCKED` : 'MARKS LOCKED'}
+              </strong>
               {currentForm.finalSubmittedBy ? ` — Final submitted by ${currentForm.finalSubmittedBy}` : ''}
               {currentForm.finalSubmittedAt
                 ? ` on ${new Date(currentForm.finalSubmittedAt).toLocaleString()}`
@@ -778,7 +1002,13 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
           </div>
           <button
             type="button"
-            onClick={() => handleOpenUnlockModal(currentForm)}
+            onClick={() =>
+              handleOpenUnlockModal(
+                currentForm,
+                selectedSubjectAssignment ||
+                  (selectedSubject !== 'ALL' ? selectedSubject : undefined)
+              )
+            }
             className="px-3 py-1 rounded-lg text-[11px] font-bold bg-rose-600 hover:bg-rose-500 text-white transition-colors cursor-pointer"
           >
             Click to Unlock
@@ -828,7 +1058,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
 
               <button
                 onClick={handleSaveBulk}
-                disabled={saving || isCurrentFormLocked}
+                disabled={saving || isSelectedSubjectLocked}
                 className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                   hasUnsavedChanges
                     ? 'bg-amber-600 hover:bg-amber-500 shadow-amber-600/25 animate-pulse'
@@ -841,9 +1071,13 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
 
               <button
                 onClick={handleResetMarks}
-                disabled={isCurrentFormLocked}
+                disabled={isSelectedSubjectLocked}
                 className="p-2 text-slate-400 hover:text-rose-400 rounded-xl hover:bg-rose-500/10 border border-slate-800 disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Reset all marks in this form"
+                title={
+                  selectedSubject !== 'ALL'
+                    ? `Reset marks for ${selectedSubject}`
+                    : 'Reset all marks in this form'
+                }
               >
                 <RotateCcw className="w-4 h-4" />
               </button>
@@ -885,10 +1119,12 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                       const minPass = currentForm?.minPassingMarks ?? Math.round((currentForm?.maxMarks || 50) * 0.33);
                       const numMarks = input.marks !== '' ? Number(input.marks) : null;
                       const resStatus = calculateResultStatus(numMarks, isPresent, minPass);
+                      const rowLocked = isEnrollmentSubjectLocked(enr);
+                      const rowSubject = getEnrollmentSubject(enr);
 
                       return (
                         <tr
-                          key={enr.studentId}
+                          key={`${enr.studentId}_${rowSubject}`}
                           className={`hover:bg-slate-800/40 transition-colors ${
                             !isPresent ? 'bg-rose-950/15' : ''
                           }`}
@@ -900,13 +1136,25 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                             {enr.rollNumber}
                           </td>
                           <td className="py-2.5 px-3 font-medium text-slate-200">
-                            {enr.studentName}
+                            <div className="flex items-center gap-1.5">
+                              <span>{enr.studentName}</span>
+                              {currentActiveSubjects.length > 1 && rowSubject && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[9px] font-mono text-slate-400">
+                                  {rowSubject}
+                                </span>
+                              )}
+                              {rowLocked && (
+                                <span title={`${rowSubject} locked`} className="inline-flex">
+                                  <Lock className="w-3 h-3 text-rose-400 shrink-0" />
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="py-2.5 px-3 text-center">
                             <button
                               type="button"
-                              disabled={isCurrentFormLocked}
-                              onClick={() => handleBulkAttendanceToggle(enr.studentId)}
+                              disabled={rowLocked}
+                              onClick={() => handleBulkAttendanceToggle(enr)}
                               className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
                                 isPresent
                                   ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
@@ -929,9 +1177,9 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                                 step={currentForm?.allowDecimals ? '0.1' : '1'}
                                 min={0}
                                 max={currentForm?.maxMarks}
-                                disabled={isCurrentFormLocked}
+                                disabled={rowLocked}
                                 value={input.marks}
-                                onChange={(e) => handleBulkMarkChange(enr.studentId, e.target.value)}
+                                onChange={(e) => handleBulkMarkChange(enr, e.target.value)}
                                 placeholder="Empty"
                                 className="w-24 py-1 px-2 text-center font-mono text-xs bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500 disabled:opacity-60 disabled:cursor-not-allowed"
                               />
@@ -963,9 +1211,9 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                           <td className="py-2.5 px-3">
                             <input
                               type="text"
-                              disabled={isCurrentFormLocked}
+                              disabled={rowLocked}
                               value={input.remarks}
-                              onChange={(e) => handleBulkRemarksChange(enr.studentId, e.target.value)}
+                              onChange={(e) => handleBulkRemarksChange(enr, e.target.value)}
                               placeholder="Remarks"
                               className="w-full px-2 py-1 bg-slate-950 border border-slate-800 rounded text-xs text-slate-300 focus:outline-none focus:border-blue-500 disabled:opacity-60 disabled:cursor-not-allowed"
                             />
@@ -1029,7 +1277,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
             </div>
 
             <div className="max-h-96 overflow-y-auto space-y-1 pr-1">
-              {enrollments
+              {subjectScopedEnrollments
                 .filter(
                   (e) =>
                     e.rollNumber.toLowerCase().includes(indivSearch.toLowerCase()) ||
@@ -1080,13 +1328,24 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                     {selectedIndivStudent.studentName}
                   </h3>
                   <div className="flex flex-wrap items-center gap-3 mt-1.5 text-xs text-slate-400">
-                    <span>{currentForm?.subjectCode} — {currentForm?.subjectName}</span>
+                    <span>
+                      {getEnrollmentSubject(selectedIndivStudent) || `${currentForm?.subjectCode} — ${currentForm?.subjectName}`}
+                    </span>
                     <span>•</span>
                     <span>Max Marks: <strong className="text-amber-400 font-mono">{currentForm?.maxMarks}</strong></span>
                     <span>•</span>
                     <span>Min Pass Marks: <strong className="text-amber-400 font-mono">{currentForm?.minPassingMarks ?? Math.round((currentForm?.maxMarks || 50) * 0.33)}</strong></span>
                   </div>
                 </div>
+
+                {isEnrollmentSubjectLocked(selectedIndivStudent) && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Marks for <strong>{getEnrollmentSubject(selectedIndivStudent)}</strong> are locked.
+                    </span>
+                  </div>
+                )}
 
                 <div className="space-y-4">
                   <div>
@@ -1096,7 +1355,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                     <div className="flex items-center gap-3">
                       <button
                         type="button"
-                        disabled={isCurrentFormLocked}
+                        disabled={isEnrollmentSubjectLocked(selectedIndivStudent)}
                         onClick={() => setIndivPresent(true)}
                         className={`px-4 py-2 rounded-xl text-xs font-bold transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
                           indivPresent
@@ -1108,7 +1367,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                       </button>
                       <button
                         type="button"
-                        disabled={isCurrentFormLocked}
+                        disabled={isEnrollmentSubjectLocked(selectedIndivStudent)}
                         onClick={() => setIndivPresent(false)}
                         className={`px-4 py-2 rounded-xl text-xs font-bold transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
                           !indivPresent
@@ -1133,7 +1392,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                             step={currentForm?.allowDecimals ? '0.1' : '1'}
                             min={0}
                             max={currentForm?.maxMarks}
-                            disabled={isCurrentFormLocked}
+                            disabled={isEnrollmentSubjectLocked(selectedIndivStudent)}
                             value={indivMarks}
                             onChange={(e) => setIndivMarks(e.target.value)}
                             placeholder="Enter Marks"
@@ -1189,7 +1448,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                     </label>
                     <input
                       type="text"
-                      disabled={isCurrentFormLocked}
+                      disabled={isEnrollmentSubjectLocked(selectedIndivStudent)}
                       value={indivRemarks}
                       onChange={(e) => setIndivRemarks(e.target.value)}
                       placeholder="e.g. Completed viva, neat record"
@@ -1201,7 +1460,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                 <div className="pt-4 border-t border-slate-800 flex justify-end">
                   <button
                     onClick={handleSaveIndividual}
-                    disabled={saving || isCurrentFormLocked}
+                    disabled={saving || isEnrollmentSubjectLocked(selectedIndivStudent)}
                     className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/25 disabled:opacity-50 disabled:cursor-not-allowed transition-all"
                   >
                     <Save className="w-4 h-4" />
@@ -1359,7 +1618,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
 
             <div className="p-5 space-y-4 text-xs">
               <p className="text-sm font-semibold text-slate-100 leading-relaxed">
-                Are you sure you want to unlock marks editing for this form?
+                Are you sure you want to unlock marks editing?
               </p>
 
               <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl space-y-1 text-[11px] text-slate-400">
@@ -1367,7 +1626,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                   Form: <strong className="text-slate-200">{unlockTargetForm.title}</strong>
                 </div>
                 <div>
-                  Subject: <strong className="text-blue-400">{unlockTargetForm.subjectCode} — {unlockTargetForm.subjectName}</strong>
+                  Primary Subject: <strong className="text-blue-400">{unlockTargetForm.subjectCode} — {unlockTargetForm.subjectName}</strong>
                 </div>
                 {unlockTargetForm.finalSubmittedBy && (
                   <div>
@@ -1376,9 +1635,42 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
                 )}
               </div>
 
+              {(() => {
+                const unlockSubjs = getFormActiveSubjects(unlockTargetForm);
+                const lockedSubjs = unlockSubjs.filter((s) =>
+                  isPracticalFormSubjectLocked(unlockTargetForm, s)
+                );
+                if (unlockSubjs.length <= 1) return null;
+                return (
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-300">
+                      Select Subject to Unlock:
+                    </label>
+                    <select
+                      value={unlockTargetChoice}
+                      onChange={(e) => setUnlockTargetChoice(e.target.value)}
+                      disabled={unlocking}
+                      className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs font-semibold text-slate-100 focus:outline-none focus:border-blue-500"
+                    >
+                      {(lockedSubjs.length > 0 ? lockedSubjs : unlockSubjs).map((s) => {
+                        const k = resolveSubjectLockKey(s, unlockTargetForm);
+                        const locked = isPracticalFormSubjectLocked(unlockTargetForm, s);
+                        return (
+                          <option key={k} value={k}>
+                            {s.subjectName} {s.subjectCode ? `(${s.subjectCode})` : ''} — {locked ? 'LOCKED' : 'OPEN'}
+                          </option>
+                        );
+                      })}
+                      <option value="__ALL__">Entire Form (Unlock All Subjects)</option>
+                    </select>
+                  </div>
+                );
+              })()}
+
               <p className="text-[11px] text-slate-400 leading-relaxed">
-                Unlocking will change status from <strong className="text-rose-300">MARKS LOCKED</strong> to{' '}
-                <strong className="text-emerald-300">MARKS UNLOCKED</strong>, allow Staff to edit and re-submit marks, preserve all existing marks records, and log this action in Admin Unlock History.
+                Unlocking will change the selected subject&apos;s status from{' '}
+                <strong className="text-rose-300">MARKS LOCKED</strong> to{' '}
+                <strong className="text-emerald-300">MARKS UNLOCKED</strong>, leave all other subjects&apos; lock status unchanged, preserve all existing marks records, and log this action in Admin Unlock History.
               </p>
 
               {unlockError && (

@@ -13,7 +13,11 @@ import {
   Share2,
 } from 'lucide-react';
 import { PracticalForm, Department } from '../types';
-import { updatePracticalForm, regenerateFormToken } from '../services/collegeService';
+import {
+  updatePracticalForm,
+  regenerateFormToken,
+  getLockedSubjectsSummary,
+} from '../services/collegeService';
 
 interface LinkManagementModuleProps {
   forms: PracticalForm[];
@@ -121,17 +125,29 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
                       </div>
                     </td>
                     <td className="py-3 px-4 text-center">
-                      <span
-                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
-                          form.status === 'published'
-                            ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                            : form.status === 'closed'
-                            ? 'bg-rose-500/10 text-rose-400 border-rose-500/20'
-                            : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
-                        }`}
-                      >
-                        {form.status}
-                      </span>
+                      {(() => {
+                        const lockSummary = getLockedSubjectsSummary(form);
+                        return (
+                          <div className="inline-flex flex-col items-center gap-1">
+                            <span
+                              className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded border ${
+                                form.status === 'published'
+                                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                                  : form.status === 'closed'
+                                  ? 'bg-rose-500/10 text-rose-400 border-rose-500/20'
+                                  : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+                              }`}
+                            >
+                              {form.status}
+                            </span>
+                            {lockSummary.total > 1 && lockSummary.lockedCount > 0 && (
+                              <span className="text-[10px] font-mono text-slate-400">
+                                {lockSummary.lockedCount}/{lockSummary.total} Subj Locked
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="py-3 px-4 text-center">
                       <button

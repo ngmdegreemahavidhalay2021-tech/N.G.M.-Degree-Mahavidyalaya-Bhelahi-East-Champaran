@@ -32,6 +32,9 @@ function apiMiddlewarePlugin(): Plugin {
             app(req as any, anyRes, next);
           } catch (err) {
             console.error('API Middleware error:', err);
+            if (!res.headersSent) {
+              res.setHeader('Content-Type', 'application/json');
+            }
             res.statusCode = 500;
             res.end(JSON.stringify({ error: 'Internal API Server Error' }));
           }

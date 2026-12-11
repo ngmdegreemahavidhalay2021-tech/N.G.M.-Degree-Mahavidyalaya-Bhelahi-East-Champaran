@@ -71,13 +71,22 @@ export async function fetchBootstrapStatus(): Promise<SystemBootstrapStatus> {
   };
 }
 
+async function parseAuthJson(res: Response, fallbackError: string): Promise<any> {
+  const rawText = await res.text();
+  try {
+    return rawText ? JSON.parse(rawText) : {};
+  } catch {
+    throw new Error(`${fallbackError} (HTTP ${res.status})`);
+  }
+}
+
 export async function loginInitialBootstrap(username: string, password: string) {
   const res = await fetch('/api/bootstrap/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
   });
-  const data = await res.json();
+  const data = await parseAuthJson(res, 'Bootstrap server error');
   if (!res.ok) {
     throw new Error(data.message || data.error || 'Bootstrap login failed');
   }
@@ -98,7 +107,7 @@ export async function completePermanentAdminSetup(payload: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  const data = await res.json();
+  const data = await parseAuthJson(res, 'Failed to complete administrator setup');
   if (!res.ok) {
     throw new Error(data.message || data.error || 'Failed to complete administrator setup');
   }
@@ -127,7 +136,7 @@ export async function loginAdministrator(username: string, password: string) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, password }),
   });
-  const data = await res.json();
+  const data = await parseAuthJson(res, 'Authentication server error');
   if (!res.ok) {
     throw new Error(data.message || data.error || 'Login failed');
   }
@@ -140,7 +149,7 @@ export async function requestAdminRecovery(username: string, recoveryEmail: stri
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ username, recoveryEmail }),
   });
-  const data = await res.json();
+  const data = await parseAuthJson(res, 'Recovery request failed');
   if (!res.ok) {
     throw new Error(data.message || data.error || 'Recovery request failed');
   }
@@ -159,7 +168,7 @@ export async function resetAdminPasswordWithCode(payload: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  const data = await res.json();
+  const data = await parseAuthJson(res, 'Password reset failed');
   if (!res.ok) {
     throw new Error(data.message || data.error || 'Password reset failed');
   }

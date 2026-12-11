@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import fs from 'node:fs';
 import path from 'node:path';
+import { computeAdminUnlockUpdate, type SubjectTargetInput } from '../src/lib/practicalFormLock.ts';
 
 // Load config from firebase-applet-config.json
 let rawConfig: any = {};
@@ -526,13 +527,22 @@ export async function updateAdminUsernameServer(
 }
 
 /**
- * Unlocks a finally-submitted PracticalForm in Firestore on verified Administrator action,
- * preserving all submitted marks and appending to unlockHistory.
+ * Unlocks a finally-submitted PracticalForm (either a specific subject or full form) in Firestore
+ * on verified Administrator action, preserving all submitted marks and non-target subject locks.
  */
 export async function unlockPracticalFormMarksServer(
   formId: string,
-  admin: { uid: string; username: string; reason?: string }
-): Promise<{ form: any; unlockEntry: any }> {
+  admin: {
+    uid: string;
+    username: string;
+    reason?: string;
+    subjectKey?: string;
+    subjectId?: string;
+    subjectCode?: string;
+    subjectName?: string;
+    unlockAll?: boolean;
+  }
+): Promise<{ form: any; unlockEntry: any; unlockScope: 'subject' | 'form'; targetSubjectName?: string }> {
   const db = getDb();
   const formRef = doc(db, 'practicalForms', formId);
   const snap = await getDoc(formRef);
@@ -541,47 +551,46 @@ export async function unlockPracticalFormMarksServer(
     throw new Error('Practical examination form not found.');
   }
 
-  const existing = snap.data() as any;
+  const existing = { id: snap.id, ...(snap.data() as any) };
   const now = new Date().toISOString();
-  const existingHistory = Array.isArray(existing.unlockHistory) ? existing.unlockHistory : [];
 
-  const unlockEntry: Record<string, any> = {
-    unlockedBy: admin.username,
-    unlockedByUid: admin.uid,
-    unlockedAt: now,
-  };
-  if (existing.finalSubmittedAt) {
-    unlockEntry.previousSubmittedAt = existing.finalSubmittedAt;
-  }
-  if (existing.finalSubmittedBy) {
-    unlockEntry.previousSubmittedBy = existing.finalSubmittedBy;
-  }
-  if (admin.reason && admin.reason.trim()) {
-    unlockEntry.reason = admin.reason.trim();
-  }
+  const hasSubjectTarget = Boolean(
+    admin.subjectKey || admin.subjectId || admin.subjectCode || admin.subjectName
+  );
+  const subjectTarget: SubjectTargetInput | undefined = hasSubjectTarget
+    ? {
+        subjectKey: admin.subjectKey,
+        subjectId: admin.subjectId,
+        subjectCode: admin.subjectCode,
+        subjectName: admin.subjectName,
+      }
+    : undefined;
 
-  const updatedHistory = [...existingHistory, unlockEntry];
-  const updates = {
-    status: 'published',
-    isMarksLocked: false,
-    marksLockStatus: 'unlocked',
-    lastUnlockedAt: now,
-    lastUnlockedBy: admin.username,
-    unlockHistory: updatedHistory,
-    updatedAt: now,
-  };
+  const { unlockScope, targetSubjectName, unlockEntry, updates } = computeAdminUnlockUpdate(
+    existing,
+    { uid: admin.uid, username: admin.username, reason: admin.reason },
+    {
+      subjectTarget,
+      unlockAll: admin.unlockAll === true,
+    },
+    now
+  );
 
   await updateDoc(formRef, updates);
 
   // Record audit trail in activityLogs
   try {
     const logId = `log_${Date.now()}_unlock_${Math.random().toString(36).substring(2, 6)}`;
+    const scopeLabel =
+      unlockScope === 'subject' && targetSubjectName
+        ? `subject "${targetSubjectName}" in "${existing.title || formId}"`
+        : `"${existing.title || formId}" (${existing.subjectName || existing.subjectCode || 'Practical'})`;
     await setDoc(doc(db, 'activityLogs', logId), {
       id: logId,
       action: 'MARKS_UNLOCKED_BY_ADMIN',
       entityType: 'PracticalForm',
       entityId: formId,
-      details: `Administrator ${admin.username} unlocked marks editing for "${existing.title || formId}" (${existing.subjectName || existing.subjectCode || 'Practical'}). Previous marks preserved.`,
+      details: `Administrator ${admin.username} unlocked marks editing for ${scopeLabel}. Previous marks preserved.`,
       performedBy: admin.username,
       timestamp: now,
     });
@@ -590,8 +599,10 @@ export async function unlockPracticalFormMarksServer(
   }
 
   return {
-    form: { id: snap.id, ...existing, ...updates },
+    form: { ...existing, ...updates },
     unlockEntry,
+    unlockScope,
+    targetSubjectName,
   };
 }
 

@@ -49,6 +49,7 @@ import {
   getPaperStudents,
   getAssignmentMarks,
   getFormActiveSubjects,
+  isPracticalFormSubjectLocked,
 } from '../services/collegeService';
 import { exportExaminerAssignmentMarksheetExcel } from '../lib/collegeExport';
 
@@ -234,8 +235,9 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
           });
 
           const pending = Math.max(0, subjEnrs.length - (evaluated + absent));
+          const subjLocked = isPracticalFormSubjectLocked(form, s);
           const unitStatus =
-            form.status === 'closed'
+            subjLocked
               ? 'Final Submitted'
               : evaluated + absent === subjEnrs.length && subjEnrs.length > 0
               ? 'Ready to Submit'
@@ -261,7 +263,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
             absentCount: absent,
             pendingCount: pending,
             status: unitStatus as any,
-            isLocked: form.status === 'closed' || form.isStudentListLocked,
+            isLocked: subjLocked || form.isStudentListLocked,
             token: form.token,
             createdAt: form.createdAt,
             updatedAt: form.updatedAt,

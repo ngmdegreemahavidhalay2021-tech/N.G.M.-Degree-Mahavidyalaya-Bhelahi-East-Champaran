@@ -39,6 +39,9 @@ import {
   finalSubmitExaminerAssignment,
   finalSubmitPracticalForm,
   isPracticalFormMarksLocked,
+  isPracticalFormSubjectLocked,
+  findSubjectLockEntry,
+  isSubjectAdminUnlocked,
   getPracticalFormByToken,
   getFormEnrollments,
   getFormMarks,
@@ -333,7 +336,7 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
         setPracticalForm((prev) => (prev ? { ...prev, ...data } : null));
         if (!data.isActive) {
           setError('This practical examination link has been disabled by College Administration.');
-        } else if (!isPracticalFormMarksLocked(data)) {
+        } else if (!isPracticalFormSubjectLocked(data, activeSubjectRef.current)) {
           setSubmittedSuccess(false);
         }
       },
@@ -625,21 +628,30 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
       });
     }
 
+    setSubmittedSuccess(false);
     setActiveSubject(newSubject);
     if (practicalForm) {
       await loadSubjectData(practicalForm, newSubject, assignedSubjects);
     }
   };
 
+  const activeSubjectAssignment = assignedSubjects.find(
+    (s) => s.subjectName.trim().toUpperCase() === activeSubject.trim().toUpperCase()
+  );
+  const activeSubjectTarget = activeSubjectAssignment || activeSubject;
+  const activeSubjectLockEntry = practicalForm
+    ? findSubjectLockEntry(practicalForm, activeSubjectTarget)
+    : null;
+
   const isLocked = Boolean(
     assignment?.isLocked ||
       assignment?.status === 'Final Submitted' ||
-      isPracticalFormMarksLocked(practicalForm)
+      isPracticalFormSubjectLocked(practicalForm, activeSubjectTarget)
   );
   isLockedRef.current = isLocked;
   const isAdminUnlocked = Boolean(
     !isLocked &&
-      ((practicalForm && practicalForm.marksLockStatus === 'unlocked') ||
+      ((practicalForm && isSubjectAdminUnlocked(practicalForm, activeSubjectTarget)) ||
         (assignment && assignment.reopenedAt))
   );
   const maxMarks = assignment ? assignment.maxMarks : practicalForm?.maxMarks || 50;
@@ -905,23 +917,27 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
       }
 
       if (dirtyStudentIdsRef.current.size > 0) {
-        await handleSaveDraftToFirestore(inputMapRef.current, { isManual: true });
+        await handleSaveDraftToFirestore(inputMapRef.current, {
+          isManual: true,
+          targetSubject: activeSubject,
+          targetCandidates: candidatesRef.current,
+        });
       }
 
       if (assignment) {
         await finalSubmitExaminerAssignment(assignment.id, inchargeDisplayName || 'Examiner');
         setAssignment((prev) => (prev ? { ...prev, isLocked: true, status: 'Final Submitted' } : null));
       } else if (practicalForm) {
-        const res = await finalSubmitPracticalForm(practicalForm.id, inchargeDisplayName || 'Incharge');
+        const res = await finalSubmitPracticalForm(
+          practicalForm.id,
+          inchargeDisplayName || 'Incharge',
+          activeSubjectTarget
+        );
         setPracticalForm((prev) =>
           prev
             ? {
                 ...prev,
-                status: 'closed',
-                isMarksLocked: true,
-                marksLockStatus: 'locked',
-                finalSubmittedAt: res.finalSubmittedAt,
-                finalSubmittedBy: res.finalSubmittedBy,
+                ...res.updatedFields,
               }
             : null
         );
@@ -1894,11 +1910,17 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
           <div className="shrink-0 self-stretch sm:self-auto flex items-center justify-end">
             {isLocked ? (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-100 px-3.5 py-1.5 rounded-xl bg-rose-600/80 border border-rose-400/40 shadow-sm">
-                <Lock className="w-4 h-4" /> Final Submitted & Locked
+                <Lock className="w-4 h-4" />
+                {assignedSubjects.length > 1
+                  ? `Locked (${activeSubject})`
+                  : 'Final Submitted & Locked'}
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-100 px-3.5 py-1.5 rounded-xl bg-emerald-600/80 border border-emerald-400/40 shadow-sm">
-                <CheckCircle2 className="w-4 h-4 text-emerald-200" /> Open for Evaluation
+                <CheckCircle2 className="w-4 h-4 text-emerald-200" />
+                {assignedSubjects.length > 1
+                  ? `Open (${activeSubject})`
+                  : 'Open for Evaluation'}
               </span>
             )}
           </div>
@@ -1937,17 +1959,38 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
               {assignedSubjects.map((asgn) => {
                 const isSelected = asgn.subjectName.toUpperCase() === activeSubject.toUpperCase();
                 const count = subjectCandidateCounts[asgn.subjectName.toUpperCase()] ?? asgn.studentCount ?? 0;
+                const subjLocked = practicalForm
+                  ? isPracticalFormSubjectLocked(practicalForm, asgn)
+                  : Boolean(assignment?.isLocked || assignment?.status === 'Final Submitted');
+                const subjUnlocked = practicalForm
+                  ? isSubjectAdminUnlocked(practicalForm, asgn)
+                  : false;
                 return (
                   <button
                     key={asgn.subjectName}
                     type="button"
                     onClick={() => handleSwitchSubject(asgn.subjectName)}
-                    className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-all ${
+                    className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-all ${
                       isSelected
                         ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30 ring-2 ring-blue-600 ring-offset-2'
                         : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
                     }`}
                   >
+                    {subjLocked ? (
+                      <Lock
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isSelected ? 'text-rose-200' : 'text-rose-500'
+                        }`}
+                        aria-label="Locked"
+                      />
+                    ) : subjUnlocked ? (
+                      <Unlock
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isSelected ? 'text-amber-200' : 'text-amber-600'
+                        }`}
+                        aria-label="Unlocked by Admin"
+                      />
+                    ) : null}
                     <span>{asgn.subjectName}</span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
@@ -2001,11 +2044,13 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
           <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2 shadow-sm">
             <Unlock className="w-5 h-5 text-amber-600 shrink-0" />
             <span className="font-semibold">
-              Marks Unlocked by Administration
-              {practicalForm?.lastUnlockedAt
-                ? ` on ${new Date(practicalForm.lastUnlockedAt).toLocaleString()}`
+              Marks Unlocked for {activeSubject} by Administration
+              {(activeSubjectLockEntry?.entry.unlockedAt || practicalForm?.lastUnlockedAt)
+                ? ` on ${new Date(
+                    activeSubjectLockEntry?.entry.unlockedAt || practicalForm?.lastUnlockedAt || ''
+                  ).toLocaleString()}`
                 : ''}
-              . You may correct marks and click Final Submit &amp; Lock again.
+              . You may correct marks for {activeSubject} and click Final Submit &amp; Lock again.
             </span>
           </div>
         )}
@@ -2023,11 +2068,13 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
           <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
             <Lock className="w-5 h-5 text-rose-600 shrink-0" />
             <span className="font-semibold">
-              This practical examination has been finalized and locked
-              {practicalForm?.finalSubmittedAt
-                ? ` (${new Date(practicalForm.finalSubmittedAt).toLocaleString()})`
+              Marks for <strong>{activeSubject}</strong> have been finalized and locked
+              {(activeSubjectLockEntry?.entry.submittedAt || practicalForm?.finalSubmittedAt)
+                ? ` (${new Date(
+                    activeSubjectLockEntry?.entry.submittedAt || practicalForm?.finalSubmittedAt || ''
+                  ).toLocaleString()})`
                 : ''}
-              . All marks are read-only unless unlocked by College Administration.
+              . Marks for {activeSubject} are read-only unless unlocked by College Administration.
             </span>
           </div>
         )}

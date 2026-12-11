@@ -54,7 +54,16 @@ export const PortalLoginPage: React.FC<PortalLoginPageProps> = ({
         body: JSON.stringify({ username: cleanUser, password }),
       });
 
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: any = null;
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        setErrorMessage(
+          `Authentication server returned an unexpected response (${res.status}). Please try again.`
+        );
+        return;
+      }
 
       if (res.status === 403) {
         setErrorMessage(data.message || 'Please log in with your administrator credentials.');
