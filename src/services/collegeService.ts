@@ -17,19 +17,6 @@ import {
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { invalidateCrossModuleCaches, registerCacheInvalidator } from '../lib/cacheInvalidation';
 import {
-  isPracticalFormMarksLocked as checkPracticalFormMarksLocked,
-  isPracticalFormSubjectLocked,
-  findSubjectLockEntry,
-  isSubjectAdminUnlocked,
-  hasAnyLockedOrUnlockedSubjects,
-  getLockedSubjectsSummary,
-  resolveSubjectLockKey,
-  computeSubjectFinalSubmitUpdate,
-  hasSubjectLockEntries,
-  isSubjectEntryLocked,
-  type SubjectTargetInput,
-} from '../lib/practicalFormLock';
-import {
   Department,
   Subject,
   PracticalForm,
@@ -464,28 +451,12 @@ export async function createPracticalForm(
   }
 }
 
-export {
-  isPracticalFormSubjectLocked,
-  findSubjectLockEntry,
-  isSubjectAdminUnlocked,
-  hasAnyLockedOrUnlockedSubjects,
-  getLockedSubjectsSummary,
-  resolveSubjectLockKey,
-  type SubjectTargetInput,
-};
-
-export function isPracticalFormMarksLocked(
-  form: Partial<PracticalForm> | null | undefined,
-  subject?: SubjectTargetInput | null
-): boolean {
-  return checkPracticalFormMarksLocked(form, subject);
+export function isPracticalFormMarksLocked(form: Partial<PracticalForm> | null | undefined): boolean {
+  if (!form) return false;
+  return Boolean(form.isMarksLocked === true || form.status === 'closed' || form.marksLockStatus === 'locked');
 }
 
-export async function assertPracticalFormMarksUnlocked(
-  practicalFormId: string,
-  subjectOrSubjects?: SubjectTargetInput | SubjectTargetInput[] | null,
-  options?: { requireNoLockedSubjects?: boolean }
-): Promise<void> {
+export async function assertPracticalFormMarksUnlocked(practicalFormId: string): Promise<void> {
   let snap;
   try {
     snap = await getDoc(doc(db, 'practicalForms', practicalFormId));
@@ -494,58 +465,18 @@ export async function assertPracticalFormMarksUnlocked(
   }
   if (snap && snap.exists()) {
     const formData = snap.data() as PracticalForm;
-    const subjectsList = Array.isArray(subjectOrSubjects)
-      ? subjectOrSubjects.filter(Boolean)
-      : subjectOrSubjects
-      ? [subjectOrSubjects]
-      : [];
-
-    if (subjectsList.length > 0) {
-      for (const subj of subjectsList) {
-        if (checkPracticalFormMarksLocked(formData, subj)) {
-          const label =
-            typeof subj === 'string'
-              ? subj
-              : subj.subjectName || subj.subjectCode || subj.subjectId || 'this subject';
-          throw new Error(
-            `Marks for "${label}" are locked after final submission. Only an authorized Administrator can unlock marks for editing.`
-          );
-        }
-      }
-      return;
-    }
-
-    if (checkPracticalFormMarksLocked(formData)) {
+    if (isPracticalFormMarksLocked(formData)) {
       throw new Error(
         'Marks are permanently locked after final submission. Only an authorized Administrator can unlock marks for editing.'
       );
-    }
-
-    if (options?.requireNoLockedSubjects && hasSubjectLockEntries(formData)) {
-      const hasAnyLocked = Object.values(formData.subjectLocks || {}).some((entry) =>
-        isSubjectEntryLocked(entry)
-      );
-      if (hasAnyLocked) {
-        throw new Error(
-          'One or more subjects in this form are locked after final submission. Select an unlocked subject or have an Administrator unlock the locked subject first.'
-        );
-      }
     }
   }
 }
 
 export async function finalSubmitPracticalForm(
   formId: string,
-  submittedBy = 'Subject Incharge',
-  subjectTarget?: SubjectTargetInput | null
-): Promise<{
-  finalSubmittedAt: string;
-  finalSubmittedBy: string;
-  subjectKey: string;
-  subjectName: string;
-  allLocked: boolean;
-  updatedFields: Partial<PracticalForm>;
-}> {
+  submittedBy = 'Subject Incharge'
+): Promise<{ finalSubmittedAt: string; finalSubmittedBy: string }> {
   const formRef = doc(db, 'practicalForms', formId);
   const now = new Date().toISOString();
   const cleanSubmitter = (submittedBy || 'Subject Incharge').trim();
@@ -557,54 +488,36 @@ export async function finalSubmitPracticalForm(
     }
     const existing = snap.data() as PracticalForm;
 
-    const { subjectKey, subjectName, allLocked, updates } = computeSubjectFinalSubmitUpdate(
-      existing,
-      cleanSubmitter,
-      subjectTarget,
-      now
-    );
-
-    await updateDoc(formRef, updates);
+    await updateDoc(formRef, {
+      status: 'closed',
+      isMarksLocked: true,
+      marksLockStatus: 'locked',
+      finalSubmittedAt: now,
+      finalSubmittedBy: cleanSubmitter,
+      updatedAt: now,
+    });
 
     invalidateCrossModuleCaches();
 
     await logActivity(
       'FORM_FINAL_SUBMITTED',
-      `Final submitted and locked marks for subject "${subjectName}" in "${existing.title || formId}" by ${cleanSubmitter}${
-        allLocked ? ' (All assigned subjects locked)' : ' (Other subjects remain open)'
-      }`,
+      `Final submitted and permanently locked marks for "${existing.title || formId}" (${existing.subjectName || existing.subjectCode || 'Practical'}) by ${cleanSubmitter}`,
       'PracticalForm',
       formId,
       cleanSubmitter
     );
 
-    return {
-      finalSubmittedAt: now,
-      finalSubmittedBy: cleanSubmitter,
-      subjectKey,
-      subjectName,
-      allLocked,
-      updatedFields: updates,
-    };
+    return { finalSubmittedAt: now, finalSubmittedBy: cleanSubmitter };
   } catch (err: any) {
     if (err?.message === 'Practical examination form not found.') throw err;
     handleFirestoreError(err, OperationType.UPDATE, `practicalForms/${formId}`);
   }
 }
 
-export interface AdminUnlockMarksOptions {
-  reason?: string;
-  subjectKey?: string;
-  subjectId?: string;
-  subjectCode?: string;
-  subjectName?: string;
-  unlockAll?: boolean;
-}
-
 export async function unlockFormMarksAsAdmin(
   formId: string,
   token: string | null | undefined,
-  reasonOrOptions?: string | AdminUnlockMarksOptions
+  reason?: string
 ): Promise<{ success: boolean; form?: PracticalForm; unlockEntry?: any; error?: string }> {
   if (!token) {
     return {
@@ -613,11 +526,6 @@ export async function unlockFormMarksAsAdmin(
     };
   }
 
-  const payload: AdminUnlockMarksOptions =
-    typeof reasonOrOptions === 'string'
-      ? { reason: reasonOrOptions }
-      : reasonOrOptions || {};
-
   try {
     const res = await fetch(`/api/admin/forms/${encodeURIComponent(formId)}/unlock-marks`, {
       method: 'POST',
@@ -625,7 +533,7 @@ export async function unlockFormMarksAsAdmin(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ reason }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -634,7 +542,6 @@ export async function unlockFormMarksAsAdmin(
         error: data.message || data.error || 'Failed to unlock marks.',
       };
     }
-    invalidateCrossModuleCaches();
     return {
       success: true,
       form: data.form,
@@ -653,50 +560,18 @@ export async function updatePracticalForm(id: string, updates: Partial<Practical
     const formRef = doc(db, 'practicalForms', id);
     const attemptsUnlock =
       updates.isMarksLocked === false ||
-      updates.isGlobalMarksLocked === false ||
       updates.marksLockStatus === 'unlocked' ||
       updates.marksLockStatus === 'open' ||
-      (updates.status !== undefined && updates.status !== 'closed') ||
-      updates.subjectLocks !== undefined;
+      (updates.status !== undefined && updates.status !== 'closed');
 
     if (attemptsUnlock) {
       const snap = await getDoc(formRef);
       if (snap.exists()) {
         const existing = snap.data() as PracticalForm;
-        const existingHasLockedSubject = Object.values(existing.subjectLocks || {}).some((entry) =>
-          isSubjectEntryLocked(entry)
-        );
-        const triesGlobalUnlock =
-          updates.isMarksLocked === false ||
-          updates.isGlobalMarksLocked === false ||
-          updates.marksLockStatus === 'unlocked' ||
-          updates.marksLockStatus === 'open' ||
-          (updates.status !== undefined && updates.status !== 'closed');
-
-        if (
-          triesGlobalUnlock &&
-          (existing.isMarksLocked === true ||
-            existing.isGlobalMarksLocked === true ||
-            existing.marksLockStatus === 'locked' ||
-            existing.status === 'closed')
-        ) {
+        if (existing.isMarksLocked === true || existing.marksLockStatus === 'locked') {
           throw new Error(
             'Unauthorized: Submitted marks are locked and can only be unlocked by an authenticated Administrator.'
           );
-        }
-
-        if (updates.subjectLocks && (existingHasLockedSubject || existing.isGlobalMarksLocked === true)) {
-          for (const [key, prevEntry] of Object.entries(existing.subjectLocks || {})) {
-            const nextEntry = updates.subjectLocks[key];
-            if (
-              isSubjectEntryLocked(prevEntry) &&
-              (!nextEntry || !isSubjectEntryLocked(nextEntry))
-            ) {
-              throw new Error(
-                'Unauthorized: Submitted subject marks are locked and can only be unlocked by an authenticated Administrator.'
-              );
-            }
-          }
         }
       }
     }
@@ -859,8 +734,6 @@ export async function duplicatePracticalForm(id: string): Promise<PracticalForm>
     lastUnlockedAt: _omitUnlAt,
     lastUnlockedBy: _omitUnlBy,
     unlockHistory: _omitHist,
-    subjectLocks: _omitSubjLocks,
-    isGlobalMarksLocked: _omitGlobalLock,
     ...restExisting
   } = existing;
 
@@ -870,7 +743,6 @@ export async function duplicatePracticalForm(id: string): Promise<PracticalForm>
     status: 'draft',
     isStudentListLocked: false,
     isMarksLocked: false,
-    isGlobalMarksLocked: false,
     marksLockStatus: 'open',
     isActive: true,
   });
@@ -1553,10 +1425,9 @@ export async function saveSingleMark(
   record: Omit<MarksRecord, 'id' | 'updatedAt'>,
   subjectName?: string
 ): Promise<void> {
-  const targetSubj = (subjectName || record.subject || '').trim().toUpperCase();
-  await assertPracticalFormMarksUnlocked(record.practicalFormId, targetSubj || undefined);
+  await assertPracticalFormMarksUnlocked(record.practicalFormId);
 
-  const normSubj = targetSubj;
+  const normSubj = (subjectName || record.subject || '').trim().toUpperCase();
   const sId = record.studentId || (record as any).enrollmentId || record.rollNumber || 'unknown';
   const id = normSubj
     ? `mark_${record.practicalFormId}_${normSubj.replace(/[^a-zA-Z0-9]/g, '_')}_${sId}`
@@ -1604,17 +1475,7 @@ export async function saveBulkMarks(
     return { savedCount: 0, verified: true };
   }
 
-  const touchedSubjects = Array.from(
-    new Set(
-      [subjectName, ...records.map((r) => r.subject)]
-        .map((s) => (s || '').trim().toUpperCase())
-        .filter(Boolean)
-    )
-  );
-  await assertPracticalFormMarksUnlocked(
-    practicalFormId,
-    touchedSubjects.length > 0 ? touchedSubjects : undefined
-  );
+  await assertPracticalFormMarksUnlocked(practicalFormId);
 
   try {
     const batchSize = 400;
@@ -1705,33 +1566,18 @@ export function subscribeToAllMarks(
   );
 }
 
-export async function resetFormMarks(
-  practicalFormId: string,
-  subjectName?: string
-): Promise<void> {
-  const cleanSubj = (subjectName || '').trim().toUpperCase();
-  await assertPracticalFormMarksUnlocked(
-    practicalFormId,
-    cleanSubj || undefined,
-    cleanSubj ? undefined : { requireNoLockedSubjects: true }
-  );
+export async function resetFormMarks(practicalFormId: string): Promise<void> {
+  await assertPracticalFormMarksUnlocked(practicalFormId);
 
   try {
-    const existing = await getFormMarks(practicalFormId, cleanSubj || undefined);
+    const existing = await getFormMarks(practicalFormId);
     const batch = writeBatch(db);
     existing.forEach((m) => {
       batch.delete(doc(db, 'marks', m.id));
     });
     await batch.commit();
     invalidateCrossModuleCaches(['collegeStats', 'practicalMarks']);
-    await logActivity(
-      'FORM_MARKS_RESET',
-      cleanSubj
-        ? `Reset marks for subject ${cleanSubj} in form ${practicalFormId}`
-        : `Reset all marks in form ${practicalFormId}`,
-      'MarksRecord',
-      practicalFormId
-    );
+    await logActivity('FORM_MARKS_RESET', `Reset all marks in form ${practicalFormId}`, 'MarksRecord', practicalFormId);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `marks/reset/${practicalFormId}`);
   }
