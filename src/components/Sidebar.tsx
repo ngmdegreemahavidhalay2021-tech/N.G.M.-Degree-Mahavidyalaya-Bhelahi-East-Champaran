@@ -1,50 +1,33 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   LayoutDashboard,
-  Calendar,
-  Layers,
   Building2,
   BookOpen,
   Users,
   FileEdit,
-  Link2,
   Award,
   BarChart3,
-  FileSpreadsheet,
   Settings,
-  Palette,
-  History,
-  User,
-  KeyRound,
   LogOut,
   GraduationCap,
   ChevronDown,
   ChevronRight,
-  ShieldCheck,
-  ClipboardList,
-  Database,
-  BookCheck,
-  FileDown,
+  X,
 } from 'lucide-react';
 
 export type SidebarModuleKey =
   | 'overview'
   | 'academic-sessions'
   | 'semesters'
-  | 'departments'
-  | 'subjects'
   | 'students'
+  | 'subjects'
+  | 'departments'
   | 'builder'
   | 'links'
   | 'marks'
-  | 'reports'
-  | 'export'
-  | 'memo-sheet'
-  | 'practical-marks-generator'
+  | 'reports-data'
   | 'settings'
   | 'appearance-settings'
-  | 'database-management'
-  | 'subject-update'
   | 'logs'
   | 'profile'
   | 'change-password';
@@ -55,89 +38,57 @@ interface SidebarProps {
   collegeName: string;
   adminUsername?: string;
   onLogout: () => void;
+  isOpenMobile?: boolean;
+  onCloseMobile?: () => void;
 }
 
 interface MenuGroup {
   id: string;
   title: string;
-  icon: React.FC<{ className?: string }>;
   items: Array<{
     key: SidebarModuleKey;
     label: string;
     icon: React.FC<{ className?: string }>;
-    badge?: string;
+    matchKeys?: SidebarModuleKey[];
   }>;
 }
 
-const MENU_GROUPS: MenuGroup[] = [
-  {
-    id: 'dashboard',
-    title: 'A. Dashboard',
-    icon: LayoutDashboard,
-    items: [
-      { key: 'overview', label: 'Dashboard Overview', icon: LayoutDashboard },
-    ],
-  },
+const COLLAPSIBLE_GROUPS: MenuGroup[] = [
   {
     id: 'academic',
-    title: 'B. Academic Management',
-    icon: Building2,
+    title: 'Academic Management',
     items: [
-      { key: 'academic-sessions', label: 'Academic Sessions', icon: Calendar },
-      { key: 'semesters', label: 'Semester Management', icon: Layers },
-      { key: 'departments', label: 'Department Management', icon: Building2 },
+      {
+        key: 'students',
+        label: 'Student Directory',
+        icon: Users,
+        matchKeys: ['students', 'academic-sessions', 'semesters'],
+      },
       { key: 'subjects', label: 'Subject Management', icon: BookOpen },
-    ],
-  },
-  {
-    id: 'students',
-    title: 'C. Student Management',
-    icon: Users,
-    items: [
-      { key: 'students', label: 'Student Directory & Upload', icon: Users },
+      { key: 'departments', label: 'Department Management', icon: Building2 },
     ],
   },
   {
     id: 'examination',
-    title: 'D. Examination Management',
-    icon: FileEdit,
+    title: 'Examination Management',
     items: [
-      { key: 'builder', label: 'Practical Form Builder', icon: FileEdit },
-      { key: 'links', label: 'Examiner Links & Tokens', icon: Link2 },
-      { key: 'marks', label: 'Marks Management', icon: Award },
+      {
+        key: 'builder',
+        label: 'Practical Forms',
+        icon: FileEdit,
+        matchKeys: ['builder', 'links'],
+      },
+      { key: 'marks', label: 'Marks Entry', icon: Award },
     ],
   },
-  {
-    id: 'reports',
-    title: 'E. Reports & Exports',
-    icon: BarChart3,
-    items: [
-      { key: 'reports', label: 'Reports & Analytics', icon: BarChart3 },
-      { key: 'export', label: 'Export Center', icon: FileSpreadsheet },
-      { key: 'memo-sheet', label: 'MEMO SHEET', icon: ClipboardList },
-      { key: 'practical-marks-generator', label: 'Practical Marks File Generator', icon: FileDown },
-    ],
-  },
-  {
-    id: 'administration',
-    title: 'F. Administration',
-    icon: Settings,
-    items: [
-      { key: 'settings', label: 'Admin Settings', icon: Settings },
-      { key: 'appearance-settings', label: 'System Customization', icon: Palette },
-      { key: 'database-management', label: 'Database & Storage Management', icon: Database },
-      { key: 'logs', label: 'Activity Logs', icon: History },
-    ],
-  },
-  {
-    id: 'account',
-    title: 'G. My Account',
-    icon: User,
-    items: [
-      { key: 'profile', label: 'My Profile', icon: User },
-      { key: 'change-password', label: 'Change Password', icon: KeyRound },
-    ],
-  },
+];
+
+const SETTINGS_MODULE_KEYS: SidebarModuleKey[] = [
+  'settings',
+  'appearance-settings',
+  'logs',
+  'profile',
+  'change-password',
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -146,9 +97,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   collegeName,
   adminUsername = 'Administrator',
   onLogout,
+  isOpenMobile = false,
+  onCloseMobile,
 }) => {
-  // Track open state of each group. Default all groups to COLLAPSED (empty object) when initially loaded or refreshed.
-  // Never persist state in localStorage or sessionStorage.
+  // Default collapsible groups to collapsed on initial load/refresh
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
 
   const toggleGroup = (groupId: string) => {
@@ -158,143 +110,208 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }));
   };
 
-  return (
-    <aside className="w-64 bg-slate-900 border-r border-slate-800 flex flex-col shrink-0 min-h-screen select-none">
-      {/* College Logo / Header */}
-      <div className="p-4 border-b border-slate-800">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-cyan-400 p-0.5 shadow-md shadow-blue-500/20 shrink-0">
-            <div className="w-full h-full bg-slate-950 rounded-[10px] flex items-center justify-center">
-              <GraduationCap className="w-5 h-5 text-blue-400" />
-            </div>
+  const handleSelect = (key: SidebarModuleKey) => {
+    onSelectModule(key);
+    if (onCloseMobile) onCloseMobile();
+  };
+
+  const overviewActive = activeModule === 'overview';
+  const reportsDataActive = activeModule === 'reports-data';
+  const settingsActive = SETTINGS_MODULE_KEYS.includes(activeModule);
+
+  const renderGroup = (group: MenuGroup) => {
+    const isExpanded = !!expandedGroups[group.id];
+    const hasActiveChild = group.items.some((i) =>
+      i.matchKeys ? i.matchKeys.includes(activeModule) : i.key === activeModule
+    );
+
+    return (
+      <div key={group.id} className="space-y-1">
+        <button
+          type="button"
+          onClick={() => toggleGroup(group.id)}
+          className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[11px] font-bold uppercase tracking-wider transition-colors cursor-pointer ${
+            hasActiveChild
+              ? 'text-blue-400 bg-blue-500/10'
+              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
+          }`}
+        >
+          <span className="truncate">{group.title}</span>
+          {isExpanded ? (
+            <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
+          ) : (
+            <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-70" />
+          )}
+        </button>
+
+        {isExpanded && (
+          <div className="space-y-0.5 pl-2.5 border-l border-slate-800/80 ml-2.5">
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const isActive = item.matchKeys
+                ? item.matchKeys.includes(activeModule)
+                : activeModule === item.key;
+
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => handleSelect(item.key)}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors text-left cursor-pointer ${
+                    isActive
+                      ? 'bg-blue-600 text-white shadow-md shadow-blue-600/25'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
+                  }`}
+                >
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${
+                      isActive ? 'text-white' : 'text-slate-400'
+                    }`}
+                  />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
           </div>
-          <div className="overflow-hidden">
-            <h1 className="text-xs font-bold text-slate-100 truncate" title={collegeName}>
-              {collegeName}
-            </h1>
-            <p className="text-[10px] text-blue-400 font-semibold tracking-wide">
-              EXAMINATION ERP
-            </p>
-          </div>
-        </div>
+        )}
       </div>
+    );
+  };
 
-      {/* Grouped Navigation List */}
-      <nav className="flex-1 p-3 space-y-3 overflow-y-auto custom-scrollbar">
-        {MENU_GROUPS.map((group) => {
-          const isExpanded = !!expandedGroups[group.id];
-          const hasActiveChild = group.items.some((i) => i.key === activeModule);
+  return (
+    <>
+      {isOpenMobile && (
+        <div
+          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-xs md:hidden"
+          onClick={onCloseMobile}
+          aria-hidden="true"
+        />
+      )}
 
-          return (
-            <div key={group.id} className="space-y-1">
-              {/* Collapsible Group Header */}
-              <button
-                type="button"
-                onClick={() => toggleGroup(group.id)}
-                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-bold uppercase tracking-wider transition cursor-pointer ${
-                  hasActiveChild
-                    ? 'text-blue-400 bg-blue-500/5'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/40'
-                }`}
-              >
-                <div className="flex items-center gap-2 truncate">
-                  <span>{group.title}</span>
-                </div>
-                {isExpanded ? (
-                  <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-60" />
-                ) : (
-                  <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-60" />
-                )}
-              </button>
-
-              {/* Group Items */}
-              {isExpanded && (
-                <div className="space-y-0.5 pl-1">
-                  {group.items.map((item) => {
-                    const Icon = item.icon;
-                    const isActive = activeModule === item.key;
-                    return (
-                      <button
-                        key={item.key}
-                        onClick={() => onSelectModule(item.key)}
-                        className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-all text-left cursor-pointer ${
-                          isActive
-                            ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
-                            : 'text-slate-300 hover:text-white hover:bg-slate-800/60'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 truncate">
-                          <Icon
-                            className={`w-4 h-4 shrink-0 ${
-                              isActive ? 'text-white' : 'text-slate-400'
-                            }`}
-                          />
-                          <span className="truncate">{item.label}</span>
-                        </div>
-                        {item.badge && (
-                          <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-blue-500/20 text-blue-300">
-                            {item.badge}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 w-64 bg-slate-900 border-r border-slate-800 flex flex-col shrink-0 min-h-screen select-none transform transition-transform duration-200 md:static md:translate-x-0 ${
+          isOpenMobile ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        {/* College Logo / Header */}
+        <div className="p-4 border-b border-slate-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-cyan-400 p-0.5 shadow-md shadow-blue-500/20 shrink-0">
+              <div className="w-full h-full bg-slate-950 rounded-[10px] flex items-center justify-center">
+                <GraduationCap className="w-5 h-5 text-blue-400" />
+              </div>
             </div>
-          );
-        })}
+            <div className="overflow-hidden">
+              <h1 className="text-xs font-bold text-slate-100 truncate" title={collegeName}>
+                {collegeName}
+              </h1>
+              <p className="text-[10px] text-blue-400 font-semibold tracking-wide">
+                EXAMINATION ERP
+              </p>
+            </div>
+          </div>
 
-        {/* Independent Top-Level Sidebar Option: Subject Update */}
-        <div className="pt-1 border-t border-slate-800/80">
+          {onCloseMobile && (
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              className="md:hidden p-1.5 text-slate-400 hover:text-white rounded-lg"
+              aria-label="Close navigation menu"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {/* Clean Hierarchical Navigation */}
+        <nav className="flex-1 p-3 space-y-2 overflow-y-auto custom-scrollbar">
+          {/* 1. Dashboard */}
           <button
             type="button"
-            onClick={() => onSelectModule('subject-update')}
-            className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all text-left cursor-pointer ${
-              activeModule === 'subject-update'
-                ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
+            onClick={() => handleSelect('overview')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors text-left cursor-pointer ${
+              overviewActive
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-600/25'
                 : 'text-slate-200 hover:text-white hover:bg-slate-800/60'
             }`}
           >
-            <div className="flex items-center gap-2.5 truncate">
-              <BookCheck
-                className={`w-4 h-4 shrink-0 ${
-                  activeModule === 'subject-update' ? 'text-white' : 'text-blue-400'
-                }`}
-              />
-              <span className="truncate">SUBJECT UPDATE</span>
-            </div>
+            <LayoutDashboard
+              className={`w-4 h-4 shrink-0 ${
+                overviewActive ? 'text-white' : 'text-blue-400'
+              }`}
+            />
+            <span className="truncate">Admin Dashboard</span>
           </button>
-        </div>
 
-      </nav>
+          {/* 2. Academic Management & 3. Examination Management */}
+          {COLLAPSIBLE_GROUPS.map(renderGroup)}
 
-      {/* User Info & Logout Footer */}
-      <div className="p-3 border-t border-slate-800 bg-slate-950/40">
-        <div className="flex items-center justify-between p-2 rounded-xl bg-slate-800/40 border border-slate-700/50">
+          {/* 4. Reports & Data (Icon + Name only, no count badge) */}
           <button
-            onClick={() => onSelectModule('profile')}
-            className="flex items-center gap-2 overflow-hidden text-left hover:opacity-80 transition cursor-pointer"
-            title="Open Admin Profile"
+            type="button"
+            onClick={() => handleSelect('reports-data')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors text-left cursor-pointer ${
+              reportsDataActive
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-600/25'
+                : 'text-slate-200 hover:text-white hover:bg-slate-800/60'
+            }`}
           >
-            <div className="w-7 h-7 rounded-lg bg-blue-600/30 border border-blue-500/40 flex items-center justify-center text-xs font-bold text-blue-300 uppercase shrink-0">
-              {adminUsername.charAt(0)}
-            </div>
-            <div className="overflow-hidden">
-              <p className="text-xs font-semibold text-slate-200 truncate">{adminUsername}</p>
-              <p className="text-[10px] text-emerald-400 font-mono">Permanent Admin</p>
-            </div>
+            <BarChart3
+              className={`w-4 h-4 shrink-0 ${
+                reportsDataActive ? 'text-white' : 'text-blue-400'
+              }`}
+            />
+            <span className="truncate">Reports &amp; Data</span>
           </button>
 
+          {/* 5. Unified Settings */}
           <button
-            onClick={onLogout}
-            className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
-            title="Log out of Admin session"
+            type="button"
+            onClick={() => handleSelect('settings')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors text-left cursor-pointer ${
+              settingsActive
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-600/25'
+                : 'text-slate-200 hover:text-white hover:bg-slate-800/60'
+            }`}
           >
-            <LogOut className="w-4 h-4" />
+            <Settings
+              className={`w-4 h-4 shrink-0 ${
+                settingsActive ? 'text-white' : 'text-slate-400'
+              }`}
+            />
+            <span className="truncate">Settings</span>
           </button>
+        </nav>
+
+        {/* User Info & Logout Footer */}
+        <div className="p-3 border-t border-slate-800 bg-slate-950/40">
+          <div className="flex items-center justify-between p-2 rounded-xl bg-slate-800/40 border border-slate-700/50">
+            <button
+              type="button"
+              onClick={() => handleSelect('profile')}
+              className="flex items-center gap-2.5 overflow-hidden text-left hover:opacity-85 transition-opacity cursor-pointer"
+              title="Open Profile & Account Settings"
+            >
+              <div className="w-7 h-7 rounded-lg bg-blue-600/30 border border-blue-500/40 flex items-center justify-center text-xs font-bold text-blue-300 uppercase shrink-0">
+                {adminUsername.charAt(0)}
+              </div>
+              <div className="overflow-hidden">
+                <p className="text-xs font-semibold text-slate-200 truncate">{adminUsername}</p>
+                <p className="text-[10px] text-slate-400">Administrator</p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={onLogout}
+              className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors cursor-pointer"
+              title="Log out of Admin session"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
         </div>
-      </div>
-    </aside>
+      </aside>
+    </>
   );
 };

@@ -34,7 +34,9 @@ import {
   ExternalLink,
   Sparkles,
   Building,
+  Link2,
 } from 'lucide-react';
+import { LinkManagementModule } from './LinkManagementModule';
 import * as XLSX from 'xlsx';
 import {
   PracticalForm,
@@ -48,6 +50,7 @@ import {
   AcademicPaper,
   PracticalSubject,
   PaperStudent,
+  DynamicSubjectType,
   SubjectType,
   SUBJECT_TYPES,
 } from '../types';
@@ -68,6 +71,7 @@ import {
   logActivity,
   getAcademicSessions,
   getAcademicSemesters,
+  getSubjectTypes,
   getAcademicPapersForBuilder,
   getPaperDistinctSubjects,
   getMatchingAllottedStudents,
@@ -82,9 +86,12 @@ interface FormBuilderModuleProps {
   forms: PracticalForm[];
   departments: Department[];
   subjects: Subject[];
+  activeTab?: 'forms' | 'links';
+  onTabChange?: (tab: 'forms' | 'links') => void;
   onRefresh: () => void;
   onOpenMarksView: (form: PracticalForm) => void;
   onOpenStudentEnrollment?: (form: PracticalForm) => void;
+  onOpenPublicPreview?: (token: string) => void;
 }
 
 interface ParsedCandidateRow {
@@ -104,9 +111,25 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
   forms,
   departments,
   subjects,
+  activeTab,
+  onTabChange,
   onRefresh,
   onOpenMarksView,
+  onOpenPublicPreview,
 }) => {
+  const [internalTab, setInternalTab] = useState<'forms' | 'links'>(activeTab || 'forms');
+  const currentTab = activeTab ?? internalTab;
+  const setCurrentTab = (nextTab: 'forms' | 'links') => {
+    setInternalTab(nextTab);
+    onTabChange?.(nextTab);
+  };
+
+  useEffect(() => {
+    if (activeTab) {
+      setInternalTab(activeTab);
+    }
+  }, [activeTab]);
+
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [sessionFilter, setSessionFilter] = useState('ALL');
@@ -117,6 +140,17 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
   // Authoritative Academic Master Lists from Firestore
   const [academicSessions, setAcademicSessions] = useState<AcademicSession[]>([]);
   const [academicSemesters, setAcademicSemesters] = useState<AcademicSemester[]>([]);
+  const [subjectTypes, setSubjectTypes] = useState<DynamicSubjectType[]>(() =>
+    SUBJECT_TYPES.map((code, idx) => ({
+      id: `stype_${code.toLowerCase()}`,
+      code,
+      name: code,
+      isDefault: true,
+      isActive: true,
+      order: idx + 1,
+      createdAt: '',
+    }))
+  );
   const [practicalSubjectsList, setPracticalSubjectsList] = useState<PracticalSubject[]>([]);
 
   // Step-by-Step Dependent Form Builder Selections
@@ -196,14 +230,18 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
 
   const loadAcademicMasters = async () => {
     try {
-      const [sessions, semesters, practicalSubjs] = await Promise.all([
+      const [sessions, semesters, subjTypes, practicalSubjs] = await Promise.all([
         getAcademicSessions(),
         getAcademicSemesters(),
+        getSubjectTypes(),
         getPracticalSubjects(),
       ]);
 
       setAcademicSessions(sessions || []);
       setAcademicSemesters(semesters || []);
+      if (subjTypes && subjTypes.length > 0) {
+        setSubjectTypes(subjTypes);
+      }
       setPracticalSubjectsList(practicalSubjs || []);
 
       if (sessions && sessions.length > 0) {
@@ -802,8 +840,8 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {forms.length > 0 && (
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {currentTab === 'forms' && forms.length > 0 && (
             <button
               onClick={handleDeleteAllForms}
               className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-rose-600/10 hover:bg-rose-600/20 text-rose-300 border border-rose-500/30 transition-all cursor-pointer"
@@ -823,6 +861,51 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Internal Module Tabs: Practical Forms vs Verify & Examiner Links */}
+      <div className="flex items-center gap-2 bg-slate-900/70 p-1.5 rounded-xl border border-slate-800 w-fit">
+        <button
+          type="button"
+          onClick={() => setCurrentTab('forms')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            currentTab === 'forms'
+              ? 'bg-blue-600 text-white shadow-sm'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <FileEdit className="w-3.5 h-3.5" />
+          <span>Practical Forms ({forms.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCurrentTab('links')}
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
+            currentTab === 'links'
+              ? 'bg-blue-600 text-white shadow-sm'
+              : 'text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Link2 className="w-3.5 h-3.5" />
+          <span>Verify &amp; Examiner Links ({forms.length})</span>
+        </button>
+      </div>
+
+      {currentTab === 'links' ? (
+        <LinkManagementModule
+          forms={forms}
+          departments={departments}
+          onRefresh={onRefresh}
+          onOpenPublicPreview={(token) => {
+            if (onOpenPublicPreview) {
+              onOpenPublicPreview(token);
+            } else {
+              window.open(`/?token=${token}`, '_blank', 'noopener,noreferrer');
+            }
+          }}
+        />
+      ) : (
+        <>
 
       {/* Filter and Search Bar */}
       <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 bg-slate-900/60 p-3.5 rounded-xl border border-slate-800">
@@ -1107,6 +1190,8 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
           })}
         </div>
       )}
+        </>
+      )}
 
       {/* CREATE / EDIT PRACTICAL FORM MODAL */}
       {(showCreateModal || editingForm) && (
@@ -1193,7 +1278,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                       </select>
                     </div>
 
-                    {/* STEP 3: Subject Type (MJC / MIC / MDC) */}
+                    {/* STEP 3: Subject Type (MJC / MIC / MDC & Dynamic Types) */}
                     <div>
                       <label className="block text-xs font-semibold uppercase text-slate-300 mb-1.5">
                         Step 3: Subject Type *
@@ -1203,9 +1288,9 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                         onChange={(e) => setSelectedSubjectType(e.target.value as SubjectType)}
                         className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-bold text-cyan-400"
                       >
-                        {SUBJECT_TYPES.map((t) => (
-                          <option key={t} value={t}>
-                            {t} (Major / Minor / Multidisciplinary)
+                        {subjectTypes.map((t) => (
+                          <option key={t.id} value={t.code}>
+                            {t.code} ({t.name})
                           </option>
                         ))}
                       </select>

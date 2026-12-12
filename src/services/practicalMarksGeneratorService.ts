@@ -43,15 +43,17 @@ export interface PracticalMarksDatabaseSnapshot {
 }
 
 export function mapCategoryToDisplay(category: SubjectType): PracticalCategoryDisplay {
-  if (category === 'MJC') return 'MAJOR';
-  if (category === 'MIC') return 'MINOR';
-  return 'MDC';
+  const clean = String(category || '').trim().toUpperCase();
+  if (clean === 'MJC') return 'MAJOR';
+  if (clean === 'MIC') return 'MINOR';
+  return clean || 'MDC';
 }
 
 export function mapDisplayToCategory(display: PracticalCategoryDisplay): SubjectType {
-  if (display === 'MAJOR') return 'MJC';
-  if (display === 'MINOR') return 'MIC';
-  return 'MDC';
+  const clean = String(display || '').trim().toUpperCase();
+  if (clean === 'MAJOR') return 'MJC';
+  if (clean === 'MINOR') return 'MIC';
+  return clean || 'MDC';
 }
 
 /**
@@ -72,7 +74,7 @@ export function isCiaOrNonPracticalText(...values: Array<string | undefined | nu
 
 export function isValidPracticalCategory(cat: unknown): cat is SubjectType {
   const clean = String(cat ?? '').trim().toUpperCase();
-  return clean === 'MJC' || clean === 'MIC' || clean === 'MDC';
+  return Boolean(clean) && !isCiaOrNonPracticalText(clean);
 }
 
 export function isEligiblePracticalForm(form: PracticalForm): boolean {
@@ -391,7 +393,10 @@ export function extractAvailableExamTypes(
       examType: item.examType,
       sourceFormIds: item.sourceFormIds,
       sourceAssignmentIds: item.sourceAssignmentIds,
-      categories: SUBJECT_TYPES.filter((c) => item.categories.has(c)),
+      categories: [
+        ...SUBJECT_TYPES.filter((c) => item.categories.has(c)),
+        ...Array.from(item.categories).filter((c) => !(SUBJECT_TYPES as readonly string[]).includes(c)),
+      ],
       totalEnrolled: item.totalEnrolled,
       actualMarksCount: item.actualMarksCount,
     }))

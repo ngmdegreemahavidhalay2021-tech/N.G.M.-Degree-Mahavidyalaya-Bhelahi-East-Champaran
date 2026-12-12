@@ -1,6 +1,6 @@
 import { SubjectType } from './index';
 
-export type PracticalCategoryDisplay = 'MAJOR' | 'MINOR' | 'MDC';
+export type PracticalCategoryDisplay = string;
 
 export interface PracticalMarksFmConfig {
   id: string;

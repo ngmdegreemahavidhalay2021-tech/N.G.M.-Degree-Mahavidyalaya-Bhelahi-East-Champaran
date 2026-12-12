@@ -23,6 +23,7 @@ import {
   LogOut,
   HelpCircle,
   CheckCircle,
+  Menu,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { Sidebar, SidebarModuleKey } from './components/Sidebar';
@@ -32,24 +33,15 @@ import { FormBuilderModule } from './components/FormBuilderModule';
 import { StudentModule } from './components/StudentModule';
 import { MarksModule } from './components/MarksModule';
 import { LinkManagementModule } from './components/LinkManagementModule';
-import { ExportCenterModule } from './components/ExportCenterModule';
-import { ReportsModule } from './components/ReportsModule';
-import { ActivityLogsModule } from './components/ActivityLogsModule';
-import { AdminSettingsModule } from './components/AdminSettingsModule';
 import { PublicPracticalForm } from './components/PublicPracticalForm';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { BootstrapSetupModal } from './components/BootstrapSetupModal';
 import { PasswordRecoveryModal } from './components/PasswordRecoveryModal';
 import { PortalLoginPage } from './components/PortalLoginPage';
-import { ProfileModule } from './components/ProfileModule';
 import { AcademicSessionModule } from './components/AcademicSessionModule';
 import { SemesterModule } from './components/SemesterModule';
-import { SystemSettingsModule } from './components/SystemSettingsModule';
-import { MemoSheetModule } from './components/MemoSheetModule';
-import { PracticalMarksGeneratorModule } from './components/PracticalMarksGeneratorModule';
-import { DatabaseManagementModule } from './components/DatabaseManagementModule';
-import { SubjectUpdateModule } from './components/SubjectUpdateModule';
-import { PublicNepSelectionForm } from './components/PublicNepSelectionForm';
+import { ReportsAndDataModule, ReportsDataTab } from './components/ReportsAndDataModule';
+import { SettingsModule, SettingsTab } from './components/SettingsModule';
 import {
   Department,
   Subject,
@@ -86,9 +78,13 @@ import { AppearanceMode } from './types';
 export default function App() {
   // Navigation & View State
   const [activeModule, setActiveModule] = useState<SidebarModuleKey>('overview');
+  const [formBuilderTab, setFormBuilderTab] = useState<'forms' | 'links'>('forms');
+  const [reportsDataTab, setReportsDataTab] = useState<ReportsDataTab>('analytics');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
+  const [settingsAccountTab, setSettingsAccountTab] = useState<'profile' | 'password'>('profile');
   const [selectedFormForMarks, setSelectedFormForMarks] = useState<string | undefined>();
   const [publicFormToken, setPublicFormToken] = useState<string | null>(null);
-  const [publicSelectionToken, setPublicSelectionToken] = useState<string | null>(null);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // College Data Models
   const [departments, setDepartments] = useState<Department[]>([]);
@@ -120,7 +116,7 @@ export default function App() {
   }));
 
   const activePortalScope =
-    publicFormToken || publicSelectionToken ? 'staff' : detectPortalScopeFromUrl();
+    publicFormToken ? 'staff' : detectPortalScopeFromUrl();
   const { mode: scopedThemeMode, setMode: setScopedThemeMode } = usePortalTheme(activePortalScope);
 
   // Modals
@@ -181,22 +177,19 @@ export default function App() {
   // Read URL query params on boot
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const selectionToken = params.get('selectionToken');
     const token = params.get('token') || params.get('key');
-    if (selectionToken) {
-      setPublicSelectionToken(selectionToken);
-    } else if (token) {
+    if (token) {
       setPublicFormToken(token);
     }
 
-    initSystem(Boolean(selectionToken || token));
+    initSystem(Boolean(token));
   }, []);
 
   const lastStatsLoadedAtRef = React.useRef<number>(0);
 
   // Lightweight live sync for practicalForms metadata only (small collection; avoids heavy full-collection listeners)
   useEffect(() => {
-    if (!admin || publicFormToken || publicSelectionToken) return;
+    if (!admin || publicFormToken) return;
 
     const onSubError = (err: any) => {
       console.warn('Firestore real-time listener notice:', err?.message || err);
@@ -239,17 +232,17 @@ export default function App() {
     return () => {
       unsubForms();
     };
-  }, [admin, publicFormToken, publicSelectionToken]);
+  }, [admin, publicFormToken]);
 
   // Refresh overview statistics gracefully when returning to Dashboard Overview after > 45s
   useEffect(() => {
-    if (!admin || publicFormToken || publicSelectionToken) return;
+    if (!admin || publicFormToken) return;
     if (activeModule !== 'overview') return;
     const now = Date.now();
     if (lastStatsLoadedAtRef.current > 0 && now - lastStatsLoadedAtRef.current > 45000) {
       loadCollegeDatabase({ statsOnly: true, forceStatsRefresh: true });
     }
-  }, [activeModule, admin, publicFormToken, publicSelectionToken]);
+  }, [activeModule, admin, publicFormToken]);
 
   const initSystem = async (isStaffRoute = detectPortalScopeFromUrl() === 'staff') => {
     try {
@@ -453,19 +446,6 @@ export default function App() {
     );
   }
 
-  // Public NEP Department In-Charge Selection Form Route
-  if (publicSelectionToken) {
-    return (
-      <PublicNepSelectionForm
-        token={publicSelectionToken}
-        onExit={() => {
-          setPublicSelectionToken(null);
-          window.history.replaceState({}, '', '/');
-        }}
-      />
-    );
-  }
-
   // Public Teacher / Examiner Form Route
   if (publicFormToken) {
     return (
@@ -524,21 +504,48 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex antialiased">
-      {/* 7 Group Collapsible Sidebar */}
+      {/* Simplified Collapsible Sidebar */}
       <Sidebar
         activeModule={activeModule}
-        onSelectModule={setActiveModule}
+        onSelectModule={(key) => {
+          if (key === 'builder') {
+            setFormBuilderTab('forms');
+          } else if (key === 'settings') {
+            setSettingsTab('general');
+          } else if (key === 'appearance-settings') {
+            setSettingsTab('customization');
+          } else if (key === 'logs') {
+            setSettingsTab('logs');
+          } else if (key === 'profile') {
+            setSettingsAccountTab('profile');
+            setSettingsTab('account');
+          } else if (key === 'change-password') {
+            setSettingsAccountTab('password');
+            setSettingsTab('account');
+          }
+          setActiveModule(key);
+        }}
         collegeName={collegeName}
         adminUsername={admin?.username}
         onLogout={handleLogout}
+        isOpenMobile={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
       />
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
         {/* Top Navbar */}
-        <header className="sticky top-0 z-30 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-6 py-3.5 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <span className="font-bold text-slate-100 text-sm sm:text-base">
+        <header className="sticky top-0 z-20 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-4 sm:px-6 py-3.5 flex items-center justify-between">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileSidebarOpen(true)}
+              className="md:hidden p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800"
+              aria-label="Open navigation menu"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <span className="font-bold text-slate-100 text-sm sm:text-base truncate">
               {collegeName}
             </span>
             <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20">
@@ -595,7 +602,10 @@ export default function App() {
 
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button
-                    onClick={() => setActiveModule('builder')}
+                    onClick={() => {
+                      setFormBuilderTab('forms');
+                      setActiveModule('builder');
+                    }}
                     className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/25 transition-all"
                   >
                     <FileEdit className="w-4 h-4" />
@@ -683,7 +693,10 @@ export default function App() {
                 </div>
 
                 <div
-                  onClick={() => setActiveModule('links')}
+                  onClick={() => {
+                    setFormBuilderTab('links');
+                    setActiveModule('builder');
+                  }}
                   className="p-4 bg-slate-900 border border-slate-800 hover:border-cyan-500/40 rounded-2xl shadow-sm cursor-pointer transition-colors"
                 >
                   <span className="text-xs font-semibold text-cyan-400 uppercase tracking-wider block">
@@ -708,7 +721,10 @@ export default function App() {
               {/* Quick Actions Grid */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                 <div
-                  onClick={() => setActiveModule('builder')}
+                  onClick={() => {
+                    setFormBuilderTab('forms');
+                    setActiveModule('builder');
+                  }}
                   className="p-5 bg-slate-900 border border-slate-800 hover:border-blue-500/50 rounded-2xl shadow-md cursor-pointer transition-all space-y-2 group"
                 >
                   <div className="p-2.5 rounded-xl bg-blue-500/10 text-blue-400 w-fit">
@@ -723,7 +739,10 @@ export default function App() {
                 </div>
 
                 <div
-                  onClick={() => setActiveModule('export')}
+                  onClick={() => {
+                    setReportsDataTab('export');
+                    setActiveModule('reports-data');
+                  }}
                   className="p-5 bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-2xl shadow-md cursor-pointer transition-all space-y-2 group"
                 >
                   <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-400 w-fit">
@@ -738,7 +757,10 @@ export default function App() {
                 </div>
 
                 <div
-                  onClick={() => setActiveModule('links')}
+                  onClick={() => {
+                    setFormBuilderTab('links');
+                    setActiveModule('builder');
+                  }}
                   className="p-5 bg-slate-900 border border-slate-800 hover:border-cyan-500/50 rounded-2xl shadow-md cursor-pointer transition-all space-y-2 group"
                 >
                   <div className="p-2.5 rounded-xl bg-cyan-500/10 text-cyan-400 w-fit">
@@ -791,6 +813,8 @@ export default function App() {
               forms={forms}
               departments={departments}
               subjects={subjects}
+              activeTab={formBuilderTab}
+              onTabChange={setFormBuilderTab}
               onRefresh={loadCollegeDatabase}
               onOpenMarksView={(form) => {
                 setSelectedFormForMarks(form.id);
@@ -800,6 +824,7 @@ export default function App() {
                 setSelectedFormForMarks(form.id);
                 setActiveModule('marks');
               }}
+              onOpenPublicPreview={(token) => setPublicFormToken(token)}
             />
           )}
 
@@ -820,6 +845,11 @@ export default function App() {
               selectedFormId={selectedFormForMarks}
               admin={admin}
               onRefresh={() => loadCollegeDatabase({ statsOnly: true, forceStatsRefresh: true })}
+              onOpenPublicPreview={(token) => setPublicFormToken(token)}
+              onOpenExaminerLinks={() => {
+                setFormBuilderTab('links');
+                setActiveModule('builder');
+              }}
             />
           )}
 
@@ -833,50 +863,44 @@ export default function App() {
             />
           )}
 
-          {/* MODULE 8: EXPORT CENTER */}
-          {activeModule === 'export' && (
-            <ExportCenterModule
-              departments={departments}
-              subjects={subjects}
-              forms={forms}
-              collegeName={collegeName}
-            />
-          )}
-
-          {/* NEW MODULE: MEMO SHEET */}
-          {activeModule === 'memo-sheet' && (
-            <MemoSheetModule collegeName={collegeName} />
-          )}
-
-          {/* NEW MODULE: PRACTICAL MARKS FILE GENERATOR */}
-          {activeModule === 'practical-marks-generator' && (
-            <PracticalMarksGeneratorModule
-              admin={admin}
-              onOpenMarksManagement={() => setActiveModule('marks')}
-            />
-          )}
-
-          {/* MODULE 9: REPORTS */}
-          {activeModule === 'reports' && (
-            <ReportsModule
+          {/* UNIFIED REPORTS & DATA MODULE (Analytics, Reports, Export, Memo, Marks, Files) */}
+          {activeModule === 'reports-data' && (
+            <ReportsAndDataModule
+              activeTab={reportsDataTab}
+              onTabChange={setReportsDataTab}
               departments={departments}
               subjects={subjects}
               forms={forms}
               students={students}
+              stats={stats}
               collegeName={collegeName}
+              admin={admin}
+              onOpenMarksManagement={() => setActiveModule('marks')}
+              onDataChanged={loadCollegeDatabase}
             />
           )}
 
-          {/* MODULE 10: ACTIVITY LOGS */}
-          {activeModule === 'logs' && <ActivityLogsModule />}
-
-          {/* MODULE 11: ADMIN SETTINGS */}
-          {activeModule === 'settings' && (
-            <AdminSettingsModule
+          {/* UNIFIED SETTINGS HUB (General, Customization, Profile & Password, Activity Logs, Database) */}
+          {(activeModule === 'settings' ||
+            activeModule === 'appearance-settings' ||
+            activeModule === 'logs' ||
+            activeModule === 'profile' ||
+            activeModule === 'change-password') && (
+            <SettingsModule
+              activeTab={settingsTab}
+              onTabChange={(tab) => {
+                setSettingsTab(tab);
+                if (activeModule !== 'settings') {
+                  setActiveModule('settings');
+                }
+              }}
+              accountInitialTab={settingsAccountTab}
               admin={admin}
               bootstrapStatus={bootstrapStatus}
-              adminThemeMode={appearanceSettings.appearanceMode}
+              appearanceSettings={appearanceSettings}
+              collegeName={collegeName}
               onAdminThemeModeChange={handleAdminThemeModeChange}
+              onAppearanceChanged={handleAppearanceChanged}
               onUpdateInstitutionName={(name) => {
                 setCollegeName(name);
                 logActivity('INSTITUTION_NAME_UPDATED', `Updated college identity to ${name}`);
@@ -887,56 +911,7 @@ export default function App() {
                   prev ? { ...prev, adminUsername: updated.username } : prev
                 );
               }}
-            />
-          )}
-
-          {/* SYSTEM SETTINGS & APPEARANCE CUSTOMIZATION */}
-          {activeModule === 'appearance-settings' && (
-            <SystemSettingsModule
-              currentSettings={appearanceSettings}
-              onSettingsChanged={handleAppearanceChanged}
-              collegeName={collegeName}
-            />
-          )}
-
-          {/* DATABASE & STORAGE MANAGEMENT (ADMIN-ONLY) */}
-          {activeModule === 'database-management' && admin && (
-            <DatabaseManagementModule
-              admin={admin}
               onDataChanged={loadCollegeDatabase}
-            />
-          )}
-
-          {/* INDEPENDENT MODULE: SUBJECT UPDATE (ADMIN-ONLY) */}
-          {activeModule === 'subject-update' && admin && (
-            <SubjectUpdateModule admin={admin} />
-          )}
-
-          {/* MY PROFILE */}
-          {activeModule === 'profile' && admin && (
-            <ProfileModule
-              admin={admin}
-              onProfileUpdated={(updated) => {
-                setAdmin(updated);
-                setBootstrapStatus((prev) =>
-                  prev ? { ...prev, adminUsername: updated.username } : prev
-                );
-              }}
-              initialTab="profile"
-            />
-          )}
-
-          {/* CHANGE PASSWORD */}
-          {activeModule === 'change-password' && admin && (
-            <ProfileModule
-              admin={admin}
-              onProfileUpdated={(updated) => {
-                setAdmin(updated);
-                setBootstrapStatus((prev) =>
-                  prev ? { ...prev, adminUsername: updated.username } : prev
-                );
-              }}
-              initialTab="password"
             />
           )}
         </main>
@@ -983,6 +958,7 @@ export default function App() {
           }}
         />
       )}
+
     </div>
   );
 }

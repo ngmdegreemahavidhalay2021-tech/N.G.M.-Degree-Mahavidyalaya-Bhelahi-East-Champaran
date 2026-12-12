@@ -20,12 +20,155 @@ import {
   deleteAcademicSemester,
 } from '../services/collegeService';
 
-export const SemesterModule: React.FC = () => {
+interface AddAcademicSemesterModalProps {
+  isOpen: boolean;
+  existingSemesters?: AcademicSemester[];
+  onClose: () => void;
+  onCreated?: (createdName: string) => Promise<void> | void;
+}
+
+export const AddAcademicSemesterModal: React.FC<AddAcademicSemesterModalProps> = ({
+  isOpen,
+  existingSemesters,
+  onClose,
+  onCreated,
+}) => {
+  const [newSemesterName, setNewSemesterName] = useState('');
+  const [newOrder, setNewOrder] = useState<number>(9);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setNewSemesterName('');
+    setModalError(null);
+    if (existingSemesters && existingSemesters.length > 0) {
+      setNewOrder(existingSemesters.length + 1);
+    } else {
+      getAcademicSemesters()
+        .then((list) => {
+          setNewOrder(list && list.length > 0 ? list.length + 1 : 9);
+        })
+        .catch(() => setNewOrder(9));
+    }
+  }, [isOpen, existingSemesters]);
+
+  if (!isOpen) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setModalError(null);
+
+    const clean = newSemesterName.trim();
+    if (!clean) {
+      setModalError('Please enter a semester name.');
+      return;
+    }
+
+    try {
+      setIsSubmitting(true);
+      const list = existingSemesters ?? (await getAcademicSemesters().catch(() => []));
+      if (list.some((s) => s.semesterName.toLowerCase() === clean.toLowerCase())) {
+        setModalError(`Semester "${clean}" already exists.`);
+        return;
+      }
+
+      await createAcademicSemester(clean, Number(newOrder) || list.length + 1);
+      setNewSemesterName('');
+      if (onCreated) {
+        await onCreated(clean);
+      }
+      onClose();
+    } catch (err: any) {
+      setModalError(err.message || 'Error creating semester.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 shadow-2xl">
+        <div className="flex items-center justify-between pb-4 border-b border-slate-800">
+          <h3 className="text-base font-bold text-white">Add Academic Semester</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-slate-400 hover:text-slate-200 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+          {modalError && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{modalError}</span>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
+              Semester Name
+            </label>
+            <input
+              type="text"
+              required
+              value={newSemesterName}
+              onChange={(e) => setNewSemesterName(e.target.value)}
+              placeholder="e.g. Semester 9, Supplementary Term"
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              autoFocus
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
+              Display Order
+            </label>
+            <input
+              type="number"
+              min="1"
+              max="50"
+              value={newOrder}
+              onChange={(e) => setNewOrder(Number(e.target.value))}
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </div>
+
+          <div className="pt-4 border-t border-slate-800 flex justify-end gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-lg shadow-blue-600/30 transition disabled:opacity-50 cursor-pointer"
+            >
+              {isSubmitting ? 'Saving...' : 'Create Semester'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+interface SemesterModuleProps {
+  refreshTrigger?: number;
+}
+
+export const SemesterModule: React.FC<SemesterModuleProps> = ({
+  refreshTrigger = 0,
+}) => {
   const [semesters, setSemesters] = useState<AcademicSemester[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
-  const [newSemesterName, setNewSemesterName] = useState('');
-  const [newOrder, setNewOrder] = useState<number>(9);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -40,9 +183,6 @@ export const SemesterModule: React.FC = () => {
       setLoading(true);
       const list = await getAcademicSemesters();
       setSemesters(list || []);
-      if (list && list.length > 0) {
-        setNewOrder(list.length + 1);
-      }
     } catch (err) {
       console.warn('Semesters load error:', err);
       setErrorMessage('Failed to load semesters.');
@@ -53,37 +193,7 @@ export const SemesterModule: React.FC = () => {
 
   useEffect(() => {
     loadSemesters();
-  }, []);
-
-  const handleAddSemester = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMessage(null);
-    setSuccessMessage(null);
-
-    const clean = newSemesterName.trim();
-    if (!clean) {
-      setErrorMessage('Please enter a semester name.');
-      return;
-    }
-
-    if (semesters.some((s) => s.semesterName.toLowerCase() === clean.toLowerCase())) {
-      setErrorMessage(`Semester "${clean}" already exists.`);
-      return;
-    }
-
-    try {
-      setIsSubmitting(true);
-      await createAcademicSemester(clean, Number(newOrder) || semesters.length + 1);
-      setSuccessMessage(`Semester "${clean}" added successfully!`);
-      setNewSemesterName('');
-      setShowAddModal(false);
-      await loadSemesters();
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Error creating semester.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
+  }, [refreshTrigger]);
 
   const handleToggleActive = async (semester: AcademicSemester) => {
     try {
@@ -268,69 +378,15 @@ export const SemesterModule: React.FC = () => {
       )}
 
       {/* Add Semester Modal */}
-      {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-800">
-              <h3 className="text-base font-bold text-white">Add Academic Semester</h3>
-              <button
-                onClick={() => setShowAddModal(false)}
-                className="text-slate-400 hover:text-slate-200"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleAddSemester} className="mt-5 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                  Semester Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newSemesterName}
-                  onChange={(e) => setNewSemesterName(e.target.value)}
-                  placeholder="e.g. Semester 9, Supplementary Term"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  autoFocus
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                  Display Order
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  max="50"
-                  value={newOrder}
-                  onChange={(e) => setNewOrder(Number(e.target.value))}
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                />
-              </div>
-
-              <div className="pt-4 border-t border-slate-800 flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-lg shadow-blue-600/30 transition disabled:opacity-50"
-                >
-                  {isSubmitting ? 'Saving...' : 'Create Semester'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <AddAcademicSemesterModal
+        isOpen={showAddModal}
+        existingSemesters={semesters}
+        onClose={() => setShowAddModal(false)}
+        onCreated={async (createdName) => {
+          setSuccessMessage(`Semester "${createdName}" added successfully!`);
+          await loadSemesters();
+        }}
+      />
 
       {/* Edit Semester Modal */}
       {editingSemester && (

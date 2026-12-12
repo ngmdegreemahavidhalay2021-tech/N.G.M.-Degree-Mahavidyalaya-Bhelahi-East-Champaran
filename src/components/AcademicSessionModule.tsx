@@ -23,11 +23,135 @@ import {
   deleteAcademicSession,
 } from '../services/collegeService';
 
-export const AcademicSessionModule: React.FC = () => {
+interface AddAcademicSessionModalProps {
+  isOpen: boolean;
+  existingSessions?: AcademicSession[];
+  onClose: () => void;
+  onCreated?: (createdName: string) => Promise<void> | void;
+}
+
+export const AddAcademicSessionModal: React.FC<AddAcademicSessionModalProps> = ({
+  isOpen,
+  existingSessions,
+  onClose,
+  onCreated,
+}) => {
+  const [newSessionName, setNewSessionName] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setNewSessionName('');
+      setModalError(null);
+    }
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setModalError(null);
+
+    const clean = newSessionName.trim();
+    if (!clean) {
+      setModalError('Please enter an academic session name.');
+      return;
+    }
+
+    try {
+      setIsSubmitting(true);
+      const list = existingSessions ?? (await getAcademicSessions().catch(() => []));
+      if (list.some((s) => s.sessionName.toLowerCase() === clean.toLowerCase())) {
+        setModalError(`Academic session "${clean}" already exists.`);
+        return;
+      }
+
+      await createAcademicSession(clean);
+      setNewSessionName('');
+      if (onCreated) {
+        await onCreated(clean);
+      }
+      onClose();
+    } catch (err: any) {
+      setModalError(err.message || 'Error creating academic session.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 shadow-2xl">
+        <div className="flex items-center justify-between pb-4 border-b border-slate-800">
+          <h3 className="text-base font-bold text-white">Add Future Academic Session</h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-slate-400 hover:text-slate-200 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
+          {modalError && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              <span>{modalError}</span>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
+              Session Name / Academic Span
+            </label>
+            <input
+              type="text"
+              required
+              value={newSessionName}
+              onChange={(e) => setNewSessionName(e.target.value)}
+              placeholder="e.g. 2027-31, 2028-32"
+              className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
+              autoFocus
+            />
+            <p className="text-[11px] text-slate-400 mt-1.5">
+              Standard format is <span className="font-mono text-blue-400">YYYY-YY</span> (e.g., 2027-31 for 4-year degree course).
+            </p>
+          </div>
+
+          <div className="pt-4 border-t border-slate-800 flex justify-end gap-3">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200 cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-lg shadow-blue-600/30 transition disabled:opacity-50 cursor-pointer"
+            >
+              {isSubmitting ? 'Saving...' : 'Create Session'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+interface AcademicSessionModuleProps {
+  refreshTrigger?: number;
+}
+
+export const AcademicSessionModule: React.FC<AcademicSessionModuleProps> = ({
+  refreshTrigger = 0,
+}) => {
   const [sessions, setSessions] = useState<AcademicSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [showAddModal, setShowAddModal] = useState(false);
-  const [newSessionName, setNewSessionName] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -51,38 +175,7 @@ export const AcademicSessionModule: React.FC = () => {
 
   useEffect(() => {
     loadSessions();
-  }, []);
-
-  const handleAddSession = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMessage(null);
-    setSuccessMessage(null);
-
-    const clean = newSessionName.trim();
-    if (!clean) {
-      setErrorMessage('Please enter an academic session name.');
-      return;
-    }
-
-    // Check duplicate
-    if (sessions.some((s) => s.sessionName.toLowerCase() === clean.toLowerCase())) {
-      setErrorMessage(`Academic session "${clean}" already exists.`);
-      return;
-    }
-
-    try {
-      setIsSubmitting(true);
-      await createAcademicSession(clean);
-      setSuccessMessage(`Academic session "${clean}" created and saved successfully!`);
-      setNewSessionName('');
-      setShowAddModal(false);
-      await loadSessions();
-    } catch (err: any) {
-      setErrorMessage(err.message || 'Error creating academic session.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
+  }, [refreshTrigger]);
 
   const handleToggleActive = async (session: AcademicSession) => {
     try {
@@ -284,58 +377,15 @@ export const AcademicSessionModule: React.FC = () => {
       )}
 
       {/* Add Session Modal */}
-      {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-md p-6 shadow-2xl">
-            <div className="flex items-center justify-between pb-4 border-b border-slate-800">
-              <h3 className="text-base font-bold text-white">Add Future Academic Session</h3>
-              <button
-                onClick={() => setShowAddModal(false)}
-                className="text-slate-400 hover:text-slate-200"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <form onSubmit={handleAddSession} className="mt-5 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                  Session Name / Academic Span
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newSessionName}
-                  onChange={(e) => setNewSessionName(e.target.value)}
-                  placeholder="e.g. 2027-31, 2028-32"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
-                  autoFocus
-                />
-                <p className="text-[11px] text-slate-400 mt-1.5">
-                  Standard format is <span className="font-mono text-blue-400">YYYY-YY</span> (e.g., 2027-31 for 4-year degree course).
-                </p>
-              </div>
-
-              <div className="pt-4 border-t border-slate-800 flex justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => setShowAddModal(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-400 hover:text-slate-200"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-lg shadow-blue-600/30 transition disabled:opacity-50"
-                >
-                  {isSubmitting ? 'Saving...' : 'Create Session'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <AddAcademicSessionModal
+        isOpen={showAddModal}
+        existingSessions={sessions}
+        onClose={() => setShowAddModal(false)}
+        onCreated={async (createdName) => {
+          setSuccessMessage(`Academic session "${createdName}" created and saved successfully!`);
+          await loadSessions();
+        }}
+      />
 
       {/* Edit Session Modal */}
       {editingSession && (

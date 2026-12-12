@@ -19,10 +19,12 @@ import {
 import {
   AcademicSemester,
   AcademicSession,
+  DynamicSubjectType,
   SUBJECT_TYPES,
   SubjectType,
 } from '../types';
 import { MemoSheetConfig, MemoSheetData, MemoSubjectOption } from '../types/memo';
+import { getSubjectTypes } from '../services/collegeService';
 import {
   fetchMemoRollNumbers,
   fetchMemoSubjectsForSelection,
@@ -50,6 +52,17 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
   // Master academic dropdown lists
   const [sessions, setSessions] = useState<AcademicSession[]>([]);
   const [semesters, setSemesters] = useState<AcademicSemester[]>([]);
+  const [subjectTypes, setSubjectTypes] = useState<DynamicSubjectType[]>(() =>
+    SUBJECT_TYPES.map((code, idx) => ({
+      id: `stype_${code.toLowerCase()}`,
+      code,
+      name: code,
+      isDefault: true,
+      isActive: true,
+      order: idx + 1,
+      createdAt: '',
+    }))
+  );
   const [loadingMasters, setLoadingMasters] = useState(true);
 
   // Selection state
@@ -91,15 +104,19 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
     const loadMasters = async () => {
       try {
         setLoadingMasters(true);
-        const [sessList, semList] = await Promise.all([
+        const [sessList, semList, subjTypeList] = await Promise.all([
           getAcademicSessions(),
           getAcademicSemesters(),
+          getSubjectTypes().catch(() => []),
         ]);
         if (!mounted) return;
         const activeSessions = sessList.filter((s) => s.isActive !== false);
         const activeSemesters = semList.filter((s) => s.isActive !== false);
         setSessions(activeSessions);
         setSemesters(activeSemesters);
+        if (subjTypeList.length > 0) {
+          setSubjectTypes(subjTypeList.filter((t) => t.isActive !== false));
+        }
 
         if (activeSessions.length > 0) {
           const pref = activeSessions.find((s) => s.sessionName === '2025-29') || activeSessions[0];
@@ -783,19 +800,20 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
                   <label className="block text-slate-400 mb-1 font-semibold">
                     Subject Category *
                   </label>
-                  <div className="grid grid-cols-3 gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-700">
-                    {SUBJECT_TYPES.map((cat) => (
+                  <div className="flex flex-wrap gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-700">
+                    {subjectTypes.map((catObj) => (
                       <button
-                        key={cat}
+                        key={catObj.id}
                         type="button"
-                        onClick={() => setSelectedCategory(cat)}
-                        className={`py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                          selectedCategory === cat
+                        onClick={() => setSelectedCategory(catObj.code)}
+                        title={catObj.name}
+                        className={`flex-1 min-w-[60px] py-1.5 px-2 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          selectedCategory === catObj.code
                             ? 'bg-blue-600 text-white shadow-sm'
                             : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
                         }`}
                       >
-                        {cat}
+                        {catObj.code}
                       </button>
                     ))}
                   </div>

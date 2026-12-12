@@ -18,6 +18,9 @@ import {
   SlidersHorizontal,
   History,
   X,
+  Link2,
+  Copy,
+  Eye,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import {
@@ -58,6 +61,8 @@ interface MarksModuleProps {
   selectedFormId?: string;
   admin?: AdminProfile | null;
   onRefresh: () => void;
+  onOpenPublicPreview?: (token: string) => void;
+  onOpenExaminerLinks?: () => void;
 }
 
 export const MarksModule: React.FC<MarksModuleProps> = ({
@@ -66,6 +71,8 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
   selectedFormId,
   admin,
   onRefresh,
+  onOpenPublicPreview,
+  onOpenExaminerLinks,
 }) => {
   const [activeFormId, setActiveFormId] = useState(selectedFormId || forms[0]?.id || '');
   const [mode, setMode] = useState<'bulk' | 'individual' | 'enrollment'>('bulk');
@@ -75,6 +82,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
   const [saving, setSaving] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
   // Bulk input state map: studentId -> { marks: string; isPresent: boolean; remarks: string }
   const [inputMap, setInputMap] = useState<
@@ -782,14 +790,59 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
             </div>
 
             {currentForm && (
-              <button
-                onClick={() => exportSingleFormExcel(currentForm, enrollments, marksList)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 transition-colors"
-                title="Export Form Marksheet to Excel"
-              >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-                <span>Export Sheet</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const url = `${window.location.origin}/?token=${currentForm.token}`;
+                    navigator.clipboard.writeText(url);
+                    setCopiedLink(true);
+                    setTimeout(() => setCopiedLink(false), 2000);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer"
+                  title="Copy public examiner marks entry link for this form"
+                >
+                  {copiedLink ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5 text-cyan-400" />
+                  )}
+                  <span>{copiedLink ? 'Link Copied' : 'Examiner Link'}</span>
+                </button>
+
+                {onOpenPublicPreview && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenPublicPreview(currentForm.token)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-blue-600/15 hover:bg-blue-600/25 text-blue-300 border border-blue-500/30 transition-colors cursor-pointer"
+                    title="Open public examiner marks entry view"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Examiner View</span>
+                  </button>
+                )}
+
+                {onOpenExaminerLinks && (
+                  <button
+                    type="button"
+                    onClick={onOpenExaminerLinks}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-700 transition-colors cursor-pointer"
+                    title="Manage all Verify & Examiner Links in Practical Forms"
+                  >
+                    <Link2 className="w-3.5 h-3.5 text-blue-400" />
+                    <span>All Links</span>
+                  </button>
+                )}
+
+                <button
+                  onClick={() => exportSingleFormExcel(currentForm, enrollments, marksList)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 transition-colors cursor-pointer"
+                  title="Export Form Marksheet to Excel"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                  <span>Export Sheet</span>
+                </button>
+              </>
             )}
           </div>
         </div>

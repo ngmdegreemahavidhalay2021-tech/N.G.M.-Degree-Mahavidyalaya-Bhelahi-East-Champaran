@@ -20,7 +20,8 @@ import {
   Sliders,
   Trash2,
 } from 'lucide-react';
-import { AdminProfile, SUBJECT_TYPES, SubjectType } from '../types';
+import { AdminProfile, DynamicSubjectType, SUBJECT_TYPES, SubjectType } from '../types';
+import { getSubjectTypes } from '../services/collegeService';
 import {
   PracticalCategoryDisplay,
   PracticalMarksFmConfig,
@@ -63,6 +64,17 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
   const [refreshingDb, setRefreshingDb] = useState(false);
 
   // Selection state
+  const [subjectTypes, setSubjectTypes] = useState<DynamicSubjectType[]>(() =>
+    SUBJECT_TYPES.map((code, idx) => ({
+      id: `stype_${code.toLowerCase()}`,
+      code,
+      name: code,
+      isDefault: true,
+      isActive: true,
+      order: idx + 1,
+      createdAt: '',
+    }))
+  );
   const [selectedSession, setSelectedSession] = useState<string>('');
   const [selectedSemester, setSelectedSemester] = useState<string>('');
   const [selectedExamType, setSelectedExamType] = useState<string>('');
@@ -160,6 +172,11 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
   useEffect(() => {
     loadSnapshot(true, false);
     loadFmConfigs(true);
+    getSubjectTypes()
+      .then((list) => {
+        if (list && list.length > 0) setSubjectTypes(list);
+      })
+      .catch(() => {});
   }, [loadSnapshot, loadFmConfigs]);
 
   // Dynamic Examination Types from actual saved Practical Marks records (no hardcoded options)
@@ -286,45 +303,37 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
     effectiveFullMarks,
   ]);
 
-  // Category-wide payloads (for Major / Minor / MDC / Combined / Response / ZIP buttons)
+  const activeCategoryCodes = useMemo(() => {
+    const codes = subjectTypes.map((t) => t.code);
+    const extraFromExam = (activeExamMeta?.categories || []).filter((c) => !codes.includes(c));
+    return [...codes, ...extraFromExam];
+  }, [subjectTypes, activeExamMeta]);
+
+  // Category-wide payloads (for Major / Minor / MDC / Custom / Combined / Response / ZIP buttons)
   const categoryPayloads = useMemo(() => {
+    const map: Record<string, ReturnType<typeof buildCategoryPracticalMarksPayload> | null> = {};
     if (!snapshot || !selectedSession || !selectedSemester || !selectedExamType) {
-      return { MJC: null, MIC: null, MDC: null };
+      return map;
     }
-    return {
-      MJC: buildCategoryPracticalMarksPayload(snapshot, {
+    activeCategoryCodes.forEach((cat) => {
+      map[cat] = buildCategoryPracticalMarksPayload(snapshot, {
         session: selectedSession,
         semester: selectedSemester,
         examType: selectedExamType,
-        category: 'MJC',
+        category: cat,
         fullMarks: effectiveFullMarks,
         collegeName: OFFICIAL_DEFAULT_COLLEGE_NAME,
-      }),
-      MIC: buildCategoryPracticalMarksPayload(snapshot, {
-        session: selectedSession,
-        semester: selectedSemester,
-        examType: selectedExamType,
-        category: 'MIC',
-        fullMarks: effectiveFullMarks,
-        collegeName: OFFICIAL_DEFAULT_COLLEGE_NAME,
-      }),
-      MDC: buildCategoryPracticalMarksPayload(snapshot, {
-        session: selectedSession,
-        semester: selectedSemester,
-        examType: selectedExamType,
-        category: 'MDC',
-        fullMarks: effectiveFullMarks,
-        collegeName: OFFICIAL_DEFAULT_COLLEGE_NAME,
-      }),
-    };
-  }, [snapshot, selectedSession, selectedSemester, selectedExamType, effectiveFullMarks]);
+      });
+    });
+    return map;
+  }, [snapshot, selectedSession, selectedSemester, selectedExamType, effectiveFullMarks, activeCategoryCodes]);
 
   const nonEmptyCategoryPayloads = useMemo(
     () =>
-      [categoryPayloads.MJC, categoryPayloads.MIC, categoryPayloads.MDC].filter(
-        (p): p is NonNullable<typeof p> => Boolean(p && p.rows.length > 0)
-      ),
-    [categoryPayloads]
+      activeCategoryCodes
+        .map((cat) => categoryPayloads[cat])
+        .filter((p): p is NonNullable<typeof p> => Boolean(p && p.rows.length > 0)),
+    [categoryPayloads, activeCategoryCodes]
   );
 
   // Check if any category in combined export has validation issues
@@ -770,8 +779,8 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                   <label className="block text-slate-400 mb-1 font-semibold">
                     Subject Category *
                   </label>
-                  <div className="grid grid-cols-3 gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-700">
-                    {SUBJECT_TYPES.map((cat) => {
+                  <div className="flex flex-wrap gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-700">
+                    {activeCategoryCodes.map((cat) => {
                       const label = mapCategoryToDisplay(cat);
                       const hasMarks = activeExamMeta?.categories.includes(cat);
                       return (
@@ -779,7 +788,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                           key={cat}
                           type="button"
                           onClick={() => setSelectedCategory(cat)}
-                          className={`py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                          className={`flex-1 min-w-[56px] py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
                             selectedCategory === cat
                               ? 'bg-blue-600 text-white shadow-sm'
                               : hasMarks
@@ -975,9 +984,11 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                           className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-100 text-xs"
                         >
                           <option value="ALL">All Categories</option>
-                          <option value="MJC">MAJOR (MJC)</option>
-                          <option value="MIC">MINOR (MIC)</option>
-                          <option value="MDC">MDC</option>
+                          {activeCategoryCodes.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {mapCategoryToDisplay(cat)} ({cat})
+                            </option>
+                          ))}
                         </select>
                       </div>
 
@@ -1266,25 +1277,31 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
             </button>
 
             <div className="grid grid-cols-3 gap-2">
-              {SUBJECT_TYPES.map((cat) => {
-                const payload = categoryPayloads[cat];
-                const label = mapCategoryToDisplay(cat);
-                const count = payload?.rows.length || 0;
-                return (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => handleExportCategory(cat)}
-                    disabled={exportingKey !== null || count === 0 || !parsedFullMarks}
-                    className="inline-flex flex-col items-center justify-center px-2 py-2 rounded-xl text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 disabled:opacity-40 transition-all cursor-pointer"
-                  >
-                    <span>{label} File</span>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      {count} rows
-                    </span>
-                  </button>
-                );
-              })}
+              {activeCategoryCodes
+                .filter(
+                  (cat) =>
+                    (SUBJECT_TYPES as readonly string[]).includes(cat) ||
+                    (categoryPayloads[cat]?.rows.length || 0) > 0
+                )
+                .map((cat) => {
+                  const payload = categoryPayloads[cat];
+                  const label = mapCategoryToDisplay(cat);
+                  const count = payload?.rows.length || 0;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => handleExportCategory(cat)}
+                      disabled={exportingKey !== null || count === 0 || !parsedFullMarks}
+                      className="inline-flex flex-col items-center justify-center px-2 py-2 rounded-xl text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 disabled:opacity-40 transition-all cursor-pointer"
+                    >
+                      <span>{label} File</span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {count} rows
+                      </span>
+                    </button>
+                  );
+                })}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">

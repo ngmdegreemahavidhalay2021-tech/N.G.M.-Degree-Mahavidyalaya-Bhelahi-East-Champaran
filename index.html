@@ -19,7 +19,6 @@
           var isStaff = Boolean(
             params.get('token') ||
             params.get('key') ||
-            params.get('selectionToken') ||
             params.get('examId')
           );
           var key = isStaff ? 'ngm_erp_staff_theme_mode' : 'ngm_erp_admin_theme_mode';

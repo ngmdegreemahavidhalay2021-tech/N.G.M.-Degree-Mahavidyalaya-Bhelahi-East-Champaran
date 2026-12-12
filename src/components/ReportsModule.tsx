@@ -29,6 +29,8 @@ import {
   PracticalForm,
   Student,
   AcademicSession,
+  AcademicSemester,
+  DynamicSubjectType,
   AcademicPaper,
   PracticalSubject,
   ExaminerAssignment,
@@ -43,6 +45,8 @@ import {
   getFormEnrollments,
   getFormMarks,
   getAcademicSessions,
+  getAcademicSemesters,
+  getSubjectTypes,
   getPracticalSubjects,
   getAcademicPapers,
   getExaminerAssignments,
@@ -74,6 +78,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
 
   // CBCS Loaded Data
   const [sessions, setSessions] = useState<AcademicSession[]>([]);
+  const [semesters, setSemesters] = useState<AcademicSemester[]>([]);
+  const [subjectTypes, setSubjectTypes] = useState<DynamicSubjectType[]>([]);
   const [practicalSubjects, setPracticalSubjects] = useState<PracticalSubject[]>([]);
   const [papers, setPapers] = useState<AcademicPaper[]>([]);
   const [assignments, setAssignments] = useState<ExaminerAssignment[]>([]);
@@ -125,8 +131,10 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   const loadCBCSData = async () => {
     try {
       setLoading(true);
-      const [sList, pSubjs, pList, aList, stdList] = await Promise.all([
+      const [sList, semList, subjTypeList, pSubjs, pList, aList, stdList] = await Promise.all([
         getAcademicSessions().catch(() => []),
+        getAcademicSemesters().catch(() => []),
+        getSubjectTypes().catch(() => []),
         getPracticalSubjects().catch(() => []),
         getAcademicPapers().catch(() => []),
         getExaminerAssignments().catch(() => []),
@@ -134,6 +142,8 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
       ]);
 
       setSessions(sList);
+      setSemesters(semList);
+      setSubjectTypes(subjTypeList);
       setPracticalSubjects(pSubjs);
       setPapers(pList);
 
@@ -330,6 +340,12 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
   // Unique distinct values for dropdowns
   const sessionOptions = Array.from(
     new Set([...ALL_ACADEMIC_SESSIONS, ...assignments.map((a) => a.session), ...sessions.map((s) => s.sessionName)])
+  ).filter(Boolean);
+  const semesterOptions = Array.from(
+    new Set([...ALL_SEMESTERS, ...semesters.map((s) => s.semesterName), ...assignments.map((a) => a.semester)])
+  ).filter(Boolean);
+  const subjectTypeOptions = Array.from(
+    new Set([...SUBJECT_TYPES, ...subjectTypes.map((t) => t.code), ...assignments.map((a) => a.subjectType)])
   ).filter(Boolean);
   const paperNames = Array.from(new Set([...assignments.map((a) => a.paperName), ...papers.map((p) => p.paperName)])).filter(Boolean);
   const practicalSubjectNames = Array.from(
@@ -726,7 +742,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500 font-medium"
                 >
                   <option value="ALL">All Semesters</option>
-                  {ALL_SEMESTERS.map((sem) => (
+                  {semesterOptions.map((sem) => (
                     <option key={sem} value={sem}>{sem}</option>
                   ))}
                 </select>
@@ -743,7 +759,7 @@ export const ReportsModule: React.FC<ReportsModuleProps> = ({
                   className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500 font-mono font-bold"
                 >
                   <option value="ALL">All Types</option>
-                  {SUBJECT_TYPES.map((t) => (
+                  {subjectTypeOptions.map((t) => (
                     <option key={t} value={t}>{t}</option>
                   ))}
                 </select>

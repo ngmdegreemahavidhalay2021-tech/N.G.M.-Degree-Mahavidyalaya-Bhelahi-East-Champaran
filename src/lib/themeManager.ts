@@ -22,7 +22,6 @@ export function detectPortalScopeFromUrl(): PortalScope {
     if (
       params.get('token') ||
       params.get('key') ||
-      params.get('selectionToken') ||
       params.get('examId')
     ) {
       return 'staff';

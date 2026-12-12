@@ -30,7 +30,15 @@ export function formatOrdinalSemesterForPracticalSheet(semester: string): string
 
 export function getMainSheetName(category: SubjectType, fullMarks: number): string {
   const fmLabel = Number.isInteger(fullMarks) ? String(fullMarks) : String(fullMarks);
-  const prefix = category === 'MJC' ? 'Major' : category === 'MIC' ? 'Minor' : 'MDC';
+  const cleanCat = String(category || 'MJC').trim().toUpperCase();
+  const prefix =
+    cleanCat === 'MJC'
+      ? 'Major'
+      : cleanCat === 'MIC'
+        ? 'Minor'
+        : cleanCat === 'MDC'
+          ? 'MDC'
+          : cleanCat;
   return `${prefix} Pr_${fmLabel}`.slice(0, 31);
 }
 
@@ -247,12 +255,15 @@ export function buildPracticalExportFilename(params: {
     return `All_Practical_Marks_${sess}_${sem}.xlsx`;
   }
 
+  const cleanCat = String(params.category || 'MDC').trim().toUpperCase();
   const catLabel =
-    params.category === 'MJC'
+    cleanCat === 'MJC'
       ? 'Major'
-      : params.category === 'MIC'
+      : cleanCat === 'MIC'
         ? 'Minor'
-        : 'MDC';
+        : cleanCat === 'MDC'
+          ? 'MDC'
+          : cleanCat.replace(/[^A-Z0-9_-]/g, '_');
   return `${catLabel}_Practical_${sess}_${sem}.xlsx`;
 }
 

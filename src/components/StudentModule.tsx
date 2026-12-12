@@ -30,6 +30,8 @@ import {
   Student,
   Department,
   AcademicSession,
+  AcademicSemester,
+  DynamicSubjectType,
   AcademicPaper,
   PracticalSubject,
   PaperStudent,
@@ -43,6 +45,9 @@ import {
 import {
   getAcademicSessions,
   createAcademicSession,
+  getAcademicSemesters,
+  getSubjectTypes,
+  createSubjectType,
   getAcademicPapers,
   createAcademicPaper,
   updateAcademicPaper,
@@ -62,6 +67,7 @@ import {
   generatePermanentPaperStudentId,
   matchPracticalSubject,
 } from '../services/collegeService';
+import { AddAcademicSemesterModal } from './SemesterModule';
 
 interface StudentModuleProps {
   students: Student[];
@@ -91,6 +97,26 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
 }) => {
   // Navigation / Selection State
   const [sessions, setSessions] = useState<AcademicSession[]>([]);
+  const [semesters, setSemesters] = useState<AcademicSemester[]>(() =>
+    ALL_SEMESTERS.map((sem, idx) => ({
+      id: `sem_${idx + 1}`,
+      semesterName: sem,
+      order: idx + 1,
+      isActive: true,
+      createdAt: '',
+    }))
+  );
+  const [subjectTypes, setSubjectTypes] = useState<DynamicSubjectType[]>(() =>
+    SUBJECT_TYPES.map((code, idx) => ({
+      id: `stype_${code.toLowerCase()}`,
+      code,
+      name: code,
+      isDefault: true,
+      isActive: true,
+      order: idx + 1,
+      createdAt: '',
+    }))
+  );
   const [selectedSession, setSelectedSession] = useState<string>('2025-29');
   const [selectedSemester, setSelectedSemester] = useState<string>('Semester 1');
   const [selectedSubjectType, setSelectedSubjectType] = useState<SubjectType>('MJC');
@@ -109,9 +135,15 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
   const [paperError, setPaperError] = useState<string | null>(null);
   const [editingPaper, setEditingPaper] = useState<AcademicPaper | null>(null);
 
-  // Add Session State
+  // Add Session / Semester / Subject Type State
   const [showAddSessionModal, setShowAddSessionModal] = useState(false);
   const [newSessionName, setNewSessionName] = useState('');
+  const [showAddSemesterModal, setShowAddSemesterModal] = useState(false);
+  const [showAddSubjectTypeModal, setShowAddSubjectTypeModal] = useState(false);
+  const [newSubjectTypeName, setNewSubjectTypeName] = useState('');
+  const [newSubjectTypeCode, setNewSubjectTypeCode] = useState('');
+  const [savingSubjectType, setSavingSubjectType] = useState(false);
+  const [subjectTypeError, setSubjectTypeError] = useState<string | null>(null);
 
   // Paper Students & Assignments State (indexed by paperId)
   const [paperStudentsMap, setPaperStudentsMap] = useState<Record<string, PaperStudent[]>>({});
@@ -191,8 +223,10 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
     let cancelled = false;
     (async () => {
       try {
-        const [sessList, subjList] = await Promise.all([
+        const [sessList, semList, subjTypeList, subjList] = await Promise.all([
           getAcademicSessions(),
+          getAcademicSemesters(),
+          getSubjectTypes(),
           getPracticalSubjects(),
         ]);
         if (cancelled) return;
@@ -202,6 +236,20 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
             if (curr && sessList.some((s) => s.sessionName === curr)) return curr;
             const has2025 = sessList.find((s) => s.sessionName === '2025-29');
             return has2025 ? '2025-29' : sessList[0].sessionName;
+          });
+        }
+        if (semList.length > 0) {
+          setSemesters(semList);
+          setSelectedSemester((curr) => {
+            if (curr && semList.some((s) => s.semesterName === curr)) return curr;
+            return semList[0].semesterName;
+          });
+        }
+        if (subjTypeList.length > 0) {
+          setSubjectTypes(subjTypeList);
+          setSelectedSubjectType((curr) => {
+            if (curr && subjTypeList.some((t) => t.code === curr)) return curr;
+            return subjTypeList[0].code;
           });
         }
         setPracticalSubjects(subjList);
@@ -297,6 +345,62 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
       setNewSessionName('');
     } catch (err: any) {
       alert(err.message || 'Failed to add session');
+    }
+  };
+
+  // Refresh Semesters after Add Semester modal creation
+  const handleSemesterCreated = async (createdName: string) => {
+    try {
+      const updated = await getAcademicSemesters();
+      if (updated.length > 0) {
+        setSemesters(updated);
+      }
+      setSelectedSemester(createdName);
+    } catch (err) {
+      console.warn('Error refreshing semesters:', err);
+      setSelectedSemester(createdName);
+    }
+  };
+
+  // Add Dynamic Subject Type
+  const handleAddSubjectType = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubjectTypeError(null);
+
+    const cleanName = newSubjectTypeName.trim();
+    const cleanCode = newSubjectTypeCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+
+    if (!cleanName) {
+      setSubjectTypeError('Please enter a Subject Type name.');
+      return;
+    }
+    if (!cleanCode) {
+      setSubjectTypeError('Please enter a valid short code (e.g. AEC, SEC, VAC).');
+      return;
+    }
+    if (subjectTypes.some((t) => t.code.toUpperCase() === cleanCode)) {
+      setSubjectTypeError(`Subject Type code "${cleanCode}" already exists.`);
+      return;
+    }
+    if (subjectTypes.some((t) => t.name.toLowerCase() === cleanName.toLowerCase())) {
+      setSubjectTypeError(`Subject Type "${cleanName}" already exists.`);
+      return;
+    }
+
+    try {
+      setSavingSubjectType(true);
+      const created = await createSubjectType({ name: cleanName, code: cleanCode });
+      const refreshed = await getSubjectTypes(true);
+      setSubjectTypes(refreshed);
+      setSelectedSubjectType(created.code);
+      setShowAddSubjectTypeModal(false);
+      setNewSubjectTypeName('');
+      setNewSubjectTypeCode('');
+      setSubjectTypeError(null);
+    } catch (err: any) {
+      setSubjectTypeError(err.message || 'Failed to add Subject Type');
+    } finally {
+      setSavingSubjectType(false);
     }
   };
 
@@ -820,42 +924,66 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
             </select>
           </div>
 
-          {/* Semester (Exactly 8 Semesters) */}
+          {/* Semester */}
           <div>
-            <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
-              2. Semester:
-            </label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                2. Semester:
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowAddSemesterModal(true)}
+                className="text-[10px] text-blue-400 hover:text-blue-300 font-semibold"
+              >
+                + Add Semester
+              </button>
+            </div>
             <select
               value={selectedSemester}
               onChange={(e) => setSelectedSemester(e.target.value)}
               className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs font-semibold text-slate-100 focus:outline-none focus:border-blue-500"
             >
-              {ALL_SEMESTERS.map((sem) => (
-                <option key={sem} value={sem}>
-                  {sem}
+              {semesters.map((sem) => (
+                <option key={sem.id} value={sem.semesterName}>
+                  {sem.semesterName} {sem.isActive === false ? '(Inactive)' : ''}
                 </option>
               ))}
             </select>
           </div>
 
-          {/* Subject Type: Only MJC, MIC, MDC */}
+          {/* Subject Type: Built-in MJC, MIC, MDC + Dynamic Custom Types */}
           <div>
-            <label className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
-              3. Subject Type (Fixed 3 Types):
-            </label>
-            <div className="grid grid-cols-3 gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
-              {SUBJECT_TYPES.map((type) => (
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                3. Subject Type:
+              </label>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewSubjectTypeName('');
+                  setNewSubjectTypeCode('');
+                  setSubjectTypeError(null);
+                  setShowAddSubjectTypeModal(true);
+                }}
+                className="text-[10px] text-blue-400 hover:text-blue-300 font-semibold"
+              >
+                + Add Subject Type
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
+              {subjectTypes.map((typeObj) => (
                 <button
-                  key={type}
+                  key={typeObj.id}
                   type="button"
-                  onClick={() => setSelectedSubjectType(type)}
-                  className={`py-1.5 text-xs font-bold rounded-lg transition-all text-center ${
-                    selectedSubjectType === type
+                  onClick={() => setSelectedSubjectType(typeObj.code)}
+                  title={typeObj.name}
+                  className={`flex-1 min-w-[60px] py-1.5 px-2 text-xs font-bold rounded-lg transition-all text-center ${
+                    selectedSubjectType === typeObj.code
                       ? 'bg-blue-600 text-white shadow-md shadow-blue-600/30'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
                 >
-                  {type}
+                  {typeObj.code}
                 </button>
               ))}
             </div>
@@ -1252,6 +1380,90 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
                   className="px-4 py-1.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white"
                 >
                   Save Session
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2B: ADD ACADEMIC SEMESTER */}
+      <AddAcademicSemesterModal
+        isOpen={showAddSemesterModal}
+        existingSemesters={semesters}
+        onClose={() => setShowAddSemesterModal(false)}
+        onCreated={handleSemesterCreated}
+      />
+
+      {/* MODAL 2C: ADD DYNAMIC SUBJECT TYPE */}
+      {showAddSubjectTypeModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="relative w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6">
+            <button
+              type="button"
+              onClick={() => setShowAddSubjectTypeModal(false)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-200"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <h3 className="text-base font-bold text-slate-100 mb-1">Add Subject Type</h3>
+            <p className="text-xs text-slate-400 mb-4">
+              Create an additional subject type alongside MJC, MIC, and MDC (e.g. <strong>AEC</strong>, <strong>SEC</strong>, <strong>VAC</strong>).
+            </p>
+
+            {subjectTypeError && (
+              <div className="p-3 mb-4 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{subjectTypeError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleAddSubjectType} className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-300 mb-1">
+                  Subject Type Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newSubjectTypeName}
+                  onChange={(e) => setNewSubjectTypeName(e.target.value)}
+                  placeholder="e.g. Ability Enhancement Course"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100 focus:outline-none focus:border-blue-500"
+                  autoFocus
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-300 mb-1">
+                  Short Code / Label *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newSubjectTypeCode}
+                  onChange={(e) => setNewSubjectTypeCode(e.target.value.toUpperCase())}
+                  placeholder="e.g. AEC, SEC, VAC"
+                  maxLength={12}
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs font-mono uppercase text-slate-100 focus:outline-none focus:border-blue-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowAddSubjectTypeModal(false)}
+                  className="px-3 py-1.5 text-xs text-slate-400 hover:text-slate-200"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingSubjectType}
+                  className="px-4 py-1.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50"
+                >
+                  {savingSubjectType ? 'Saving...' : 'Save Subject Type'}
                 </button>
               </div>
             </form>

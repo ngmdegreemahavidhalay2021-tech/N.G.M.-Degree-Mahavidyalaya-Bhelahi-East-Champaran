@@ -49,6 +49,8 @@ import {
   ALL_ACADEMIC_SESSIONS,
   ALL_SEMESTERS,
   INITIAL_PRACTICAL_SUBJECTS,
+  DEFAULT_SUBJECT_TYPES,
+  DynamicSubjectType,
   SubjectType,
   AcademicSemester,
   AppearanceSettings,
@@ -2272,6 +2274,136 @@ export async function deleteAcademicSemester(id: string): Promise<void> {
     await logActivity('SEMESTER_DELETED', `Deleted academic semester ${id}`, 'AcademicSemester', id);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `academicSemesters/${id}`);
+  }
+}
+
+// ==================== DYNAMIC SUBJECT TYPES (systemSettings/subjectTypes) ====================
+
+const BUILT_IN_SUBJECT_TYPES: DynamicSubjectType[] = DEFAULT_SUBJECT_TYPES.map((item, idx) => ({
+  id: `stype_${item.code.toLowerCase()}`,
+  code: item.code,
+  name: item.name,
+  isDefault: true,
+  isActive: true,
+  order: idx + 1,
+  createdAt: '',
+}));
+
+let subjectTypesInFlight: Promise<DynamicSubjectType[]> | null = null;
+let cachedSubjectTypes: { value: DynamicSubjectType[]; timestamp: number } | null = null;
+const SUBJECT_TYPES_CACHE_TTL_MS = 60000;
+
+export function invalidateSubjectTypesCache(): void {
+  cachedSubjectTypes = null;
+}
+
+registerCacheInvalidator('subjectTypes', invalidateSubjectTypesCache);
+
+export async function getSubjectTypes(forceRefresh = false): Promise<DynamicSubjectType[]> {
+  const now = Date.now();
+  if (!forceRefresh && cachedSubjectTypes && now - cachedSubjectTypes.timestamp < SUBJECT_TYPES_CACHE_TTL_MS) {
+    return cachedSubjectTypes.value;
+  }
+  if (!forceRefresh && subjectTypesInFlight) {
+    return subjectTypesInFlight;
+  }
+
+  const run = async (): Promise<DynamicSubjectType[]> => {
+    try {
+      const snap = await getDoc(doc(db, 'systemSettings', 'subjectTypes'));
+      const rawItems = snap.exists() && Array.isArray(snap.data()?.items) ? snap.data()!.items : [];
+      const seenCodes = new Set(BUILT_IN_SUBJECT_TYPES.map((t) => t.code.toUpperCase()));
+      const customItems: DynamicSubjectType[] = [];
+
+      rawItems.forEach((raw: any, index: number) => {
+        const cleanCode = String(raw?.code || '').trim().toUpperCase();
+        const cleanName = String(raw?.name || cleanCode).trim();
+        if (!cleanCode || seenCodes.has(cleanCode)) return;
+        seenCodes.add(cleanCode);
+        customItems.push({
+          id: String(raw?.id || `stype_${cleanCode.toLowerCase().replace(/[^a-z0-9]/g, '_')}`),
+          code: cleanCode,
+          name: cleanName,
+          isDefault: false,
+          isActive: raw?.isActive !== false,
+          order: typeof raw?.order === 'number' ? raw.order : BUILT_IN_SUBJECT_TYPES.length + index + 1,
+          createdAt: String(raw?.createdAt || ''),
+          updatedAt: raw?.updatedAt ? String(raw.updatedAt) : undefined,
+        });
+      });
+
+      const merged = [...BUILT_IN_SUBJECT_TYPES, ...customItems];
+      cachedSubjectTypes = { value: merged, timestamp: Date.now() };
+      return merged;
+    } catch (err) {
+      console.warn('Could not load custom subject types, falling back to defaults:', err);
+      return [...BUILT_IN_SUBJECT_TYPES];
+    }
+  };
+
+  subjectTypesInFlight = run().finally(() => {
+    subjectTypesInFlight = null;
+  });
+  return subjectTypesInFlight;
+}
+
+export async function createSubjectType(input: {
+  name: string;
+  code: string;
+}): Promise<DynamicSubjectType> {
+  const cleanName = input.name.trim();
+  const cleanCode = input.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+
+  if (!cleanName) {
+    throw new Error('Please enter a Subject Type name.');
+  }
+  if (!cleanCode) {
+    throw new Error('Please enter a valid Subject Type code (e.g. AEC, SEC, VAC).');
+  }
+
+  const existing = await getSubjectTypes(true);
+  if (existing.some((t) => t.code.toUpperCase() === cleanCode)) {
+    throw new Error(`Subject Type code "${cleanCode}" already exists.`);
+  }
+  if (existing.some((t) => t.name.toLowerCase() === cleanName.toLowerCase())) {
+    throw new Error(`Subject Type name "${cleanName}" already exists.`);
+  }
+
+  const now = new Date().toISOString();
+  const newItem: DynamicSubjectType = {
+    id: `stype_${cleanCode.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
+    code: cleanCode,
+    name: cleanName,
+    isDefault: false,
+    isActive: true,
+    order: existing.length + 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const existingCustom = existing.filter((t) => !t.isDefault);
+  const updatedCustom = [...existingCustom, newItem];
+
+  try {
+    await setDoc(
+      doc(db, 'systemSettings', 'subjectTypes'),
+      {
+        items: updatedCustom,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+    invalidateSubjectTypesCache();
+    invalidateCrossModuleCaches(['practicalMarks', 'memoSelection']);
+    await logActivity(
+      'SUBJECT_TYPE_CREATED',
+      `Added subject type "${cleanName}" (${cleanCode})`,
+      'SubjectType',
+      newItem.id
+    );
+    return newItem;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'systemSettings/subjectTypes');
   }
 }
 
