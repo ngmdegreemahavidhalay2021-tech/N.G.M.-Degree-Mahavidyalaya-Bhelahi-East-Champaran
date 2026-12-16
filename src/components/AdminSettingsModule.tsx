@@ -17,7 +17,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { AdminProfile, AppearanceMode, SystemBootstrapStatus } from '../types';
-import { updateAdminUsername } from '../services/collegeService';
+import { changeAdminPassword, updateAdminUsername } from '../services/collegeService';
 import { PortalThemeSelector } from './PortalThemeSelector';
 
 interface AdminSettingsModuleProps {
@@ -52,6 +52,7 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
   const [passwordMsg, setPasswordMsg] = useState<string | null>(null);
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
@@ -68,6 +69,11 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
     setPasswordError(null);
     setPasswordMsg(null);
 
+    if (!currentPassword) {
+      setPasswordError('Please enter your current password.');
+      return;
+    }
+
     if (newPassword !== confirmPassword) {
       setPasswordError('New password and confirmation password do not match.');
       return;
@@ -78,29 +84,38 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
       return;
     }
 
-    // Call server password update
+    const token = localStorage.getItem('admin_session_token');
+    if (!token) {
+      setPasswordError('Session expired. Please log in again.');
+      return;
+    }
+
     try {
-      const res = await fetch('/api/auth/reset-password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: admin?.username,
-          recoveryEmail: admin?.email,
-          recoveryCode: 'CURRENT_SESSION_AUTHENTICATED',
+      setChangingPassword(true);
+      const res = await changeAdminPassword(
+        {
+          currentPassword,
           newPassword,
           confirmPassword,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Password update failed');
+        },
+        token
+      );
+      if (!res.success) {
+        throw new Error(res.error || 'Password update failed');
+      }
+      if (res.newToken) {
+        localStorage.setItem('admin_session_token', res.newToken);
+      }
 
-      setPasswordMsg('Password changed successfully!');
+      setPasswordMsg(res.message || 'Password changed successfully!');
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
       setTimeout(() => setPasswordMsg(null), 3000);
     } catch (err: any) {
       setPasswordError(err.message || 'Password update failed');
+    } finally {
+      setChangingPassword(false);
     }
   };
 
@@ -341,6 +356,20 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
         )}
 
         <form onSubmit={handleChangePassword} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold uppercase text-slate-400 mb-1">
+              Current Password
+            </label>
+            <input
+              type={showPassword ? 'text' : 'password'}
+              required
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              placeholder="Enter current administrator password"
+              className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-sm text-slate-100 font-mono focus:outline-none focus:border-amber-500"
+            />
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="block text-xs font-semibold uppercase text-slate-400 mb-1">
@@ -383,9 +412,10 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
           <div className="flex justify-end pt-2">
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white shadow-md shadow-amber-600/25 transition-all"
+              disabled={changingPassword}
+              className="px-5 py-2.5 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white shadow-md shadow-amber-600/25 disabled:opacity-50 transition-all cursor-pointer"
             >
-              Update Password
+              {changingPassword ? 'Updating...' : 'Update Password'}
             </button>
           </div>
         </form>

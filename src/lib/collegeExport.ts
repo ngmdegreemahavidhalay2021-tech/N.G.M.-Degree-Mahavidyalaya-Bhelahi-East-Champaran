@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
+import { sanitizeSpreadsheetCell } from './spreadsheetSanitize';
 import {
   PracticalForm,
   FormEnrollment,
@@ -223,20 +224,20 @@ export function exportMasterCollegeWorkbook(
 
   const masterRows = records.map((r, idx) => [
     idx + 1,
-    r.session,
-    r.semester,
-    r.departmentName,
-    r.inchargeName,
-    r.practicalSubject,
-    r.subjectType,
-    r.paper,
-    r.rollNumber,
-    r.studentName,
-    r.fatherName,
+    sanitizeSpreadsheetCell(r.session),
+    sanitizeSpreadsheetCell(r.semester),
+    sanitizeSpreadsheetCell(r.departmentName),
+    sanitizeSpreadsheetCell(r.inchargeName),
+    sanitizeSpreadsheetCell(r.practicalSubject),
+    sanitizeSpreadsheetCell(r.subjectType),
+    sanitizeSpreadsheetCell(r.paper),
+    sanitizeSpreadsheetCell(r.rollNumber),
+    sanitizeSpreadsheetCell(r.studentName),
+    sanitizeSpreadsheetCell(r.fatherName),
     r.maxMarks,
     r.minPassingMarks,
     r.marksObtained,
-    r.marksStatus,
+    sanitizeSpreadsheetCell(r.marksStatus),
   ]);
 
   const wsMaster = XLSX.utils.aoa_to_sheet([
@@ -274,20 +275,20 @@ export function exportMasterCollegeWorkbook(
       const subjRecords = records.filter((r) => r.practicalSubject === subj);
       const rows = subjRecords.map((r, idx) => [
         idx + 1,
-        r.session,
-        r.semester,
-        r.departmentName,
-        r.inchargeName,
-        r.practicalSubject,
-        r.subjectType,
-        r.paper,
-        r.rollNumber,
-        r.studentName,
-        r.fatherName,
+        sanitizeSpreadsheetCell(r.session),
+        sanitizeSpreadsheetCell(r.semester),
+        sanitizeSpreadsheetCell(r.departmentName),
+        sanitizeSpreadsheetCell(r.inchargeName),
+        sanitizeSpreadsheetCell(r.practicalSubject),
+        sanitizeSpreadsheetCell(r.subjectType),
+        sanitizeSpreadsheetCell(r.paper),
+        sanitizeSpreadsheetCell(r.rollNumber),
+        sanitizeSpreadsheetCell(r.studentName),
+        sanitizeSpreadsheetCell(r.fatherName),
         r.maxMarks,
         r.minPassingMarks,
         r.marksObtained,
-        r.marksStatus,
+        sanitizeSpreadsheetCell(r.marksStatus),
       ]);
 
       const wsSubj = XLSX.utils.aoa_to_sheet([
@@ -367,17 +368,17 @@ export async function exportZipDepartmentSheets(
   for (const [deptKey, deptRecords] of Object.entries(byDept)) {
     const wb = XLSX.utils.book_new();
     const rows = deptRecords.map((r) => [
-      r.rollNumber,
-      r.studentName,
-      r.course,
-      r.semester,
-      r.subjectCode,
-      r.subjectName,
-      r.examDate,
+      sanitizeSpreadsheetCell(r.rollNumber),
+      sanitizeSpreadsheetCell(r.studentName),
+      sanitizeSpreadsheetCell(r.course),
+      sanitizeSpreadsheetCell(r.semester),
+      sanitizeSpreadsheetCell(r.subjectCode),
+      sanitizeSpreadsheetCell(r.subjectName),
+      sanitizeSpreadsheetCell(r.examDate),
       r.maxMarks,
       r.marksObtained,
-      r.status,
-      r.remarks,
+      sanitizeSpreadsheetCell(r.status),
+      sanitizeSpreadsheetCell(r.remarks),
     ]);
 
     const ws = XLSX.utils.aoa_to_sheet([
@@ -459,19 +460,19 @@ export function exportSingleFormExcel(
 
     return [
       idx + 1,
-      String(enr.rollNumber || ''),
-      String(enr.studentName || ''),
-      String(enr.fatherName || '-'),
-      candidateSubject,
-      form.course || 'B.A./B.Sc.',
-      form.semester || 'Semester 2',
-      enr.section || form.section || '-',
+      sanitizeSpreadsheetCell(String(enr.rollNumber || '')),
+      sanitizeSpreadsheetCell(String(enr.studentName || '')),
+      sanitizeSpreadsheetCell(String(enr.fatherName || '-')),
+      sanitizeSpreadsheetCell(candidateSubject),
+      sanitizeSpreadsheetCell(form.course || 'B.A./B.Sc.'),
+      sanitizeSpreadsheetCell(form.semester || 'Semester 2'),
+      sanitizeSpreadsheetCell(enr.section || form.section || '-'),
       status,
       form.maxMarks,
       minPass,
       score,
       resultStatus,
-      markRec?.remarks || '',
+      sanitizeSpreadsheetCell(markRec?.remarks || ''),
     ];
   });
 
@@ -569,20 +570,20 @@ export function exportExaminerAssignmentMarksheetExcel(
 
     return [
       idx + 1,
-      std.rollNumber,
-      std.studentName,
-      std.fatherName || '-',
-      std.subject,
-      assignment.session,
-      assignment.semester,
-      assignment.subjectType,
-      assignment.paperName,
+      sanitizeSpreadsheetCell(std.rollNumber),
+      sanitizeSpreadsheetCell(std.studentName),
+      sanitizeSpreadsheetCell(std.fatherName || '-'),
+      sanitizeSpreadsheetCell(std.subject),
+      sanitizeSpreadsheetCell(assignment.session),
+      sanitizeSpreadsheetCell(assignment.semester),
+      sanitizeSpreadsheetCell(assignment.subjectType),
+      sanitizeSpreadsheetCell(assignment.paperName),
       status,
       assignment.maxMarks,
       assignment.minMarks,
       score,
       resultStatus,
-      markRec?.remarks || '',
+      sanitizeSpreadsheetCell(markRec?.remarks || ''),
     ];
   });
 

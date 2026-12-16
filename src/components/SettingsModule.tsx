@@ -4,6 +4,7 @@ import {
   Sliders,
   Palette,
   User,
+  UserCheck,
   History,
   Database,
 } from 'lucide-react';
@@ -11,11 +12,13 @@ import {
   AdminProfile,
   AppearanceMode,
   AppearanceSettings,
+  Department,
   SystemBootstrapStatus,
 } from '../types';
 import { AdminSettingsModule } from './AdminSettingsModule';
 import { SystemSettingsModule } from './SystemSettingsModule';
 import { ProfileModule } from './ProfileModule';
+import { MajorInchargeModule } from './MajorInchargeModule';
 import { ActivityLogsModule } from './ActivityLogsModule';
 import { DatabaseManagementModule } from './DatabaseManagementModule';
 
@@ -23,6 +26,7 @@ export type SettingsTab =
   | 'general'
   | 'customization'
   | 'account'
+  | 'incharges'
   | 'logs'
   | 'database';
 
@@ -34,6 +38,7 @@ interface SettingsModuleProps {
   bootstrapStatus: SystemBootstrapStatus | null;
   appearanceSettings: AppearanceSettings;
   collegeName: string;
+  departments: Department[];
   onAdminThemeModeChange: (mode: AppearanceMode) => void;
   onAppearanceChanged: (settings: AppearanceSettings) => void;
   onUpdateInstitutionName: (name: string) => void;
@@ -48,7 +53,8 @@ const TABS: Array<{
 }> = [
   { id: 'general', label: 'General Settings', icon: Sliders },
   { id: 'customization', label: 'System Customization', icon: Palette },
-  { id: 'account', label: 'Profile & Password', icon: User },
+  { id: 'account', label: 'Account & Security', icon: User },
+  { id: 'incharges', label: 'Major Incharges & Roles', icon: UserCheck },
   { id: 'logs', label: 'Activity Logs', icon: History },
   { id: 'database', label: 'Database Management', icon: Database },
 ];
@@ -61,6 +67,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
   bootstrapStatus,
   appearanceSettings,
   collegeName,
+  departments,
   onAdminThemeModeChange,
   onAppearanceChanged,
   onUpdateInstitutionName,
@@ -71,7 +78,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
 
   const visibleTabs = admin
     ? TABS
-    : TABS.filter((t) => t.id !== 'account' && t.id !== 'database');
+    : TABS.filter((t) => t.id !== 'account' && t.id !== 'database' && t.id !== 'incharges');
 
   return (
     <div className="space-y-5">
@@ -83,7 +90,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
             <h1 className="text-lg sm:text-xl font-bold text-slate-100">Settings</h1>
           </div>
           <p className="text-xs text-slate-400 mt-0.5">
-            Centralized configuration for general institution settings, appearance customization, account security, activity logs, and database storage management.
+            Centralized configuration for institution settings, system customization, account security, Major Incharge role access, activity logs, and database management.
           </p>
         </div>
 
@@ -152,10 +159,15 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
         />
       )}
 
-      {/* TAB 4: ACTIVITY LOGS */}
+      {/* TAB 4: MAJOR INCHARGES & ROLES */}
+      {activeTab === 'incharges' && admin && (
+        <MajorInchargeModule departments={departments} />
+      )}
+
+      {/* TAB 5: ACTIVITY LOGS */}
       {activeTab === 'logs' && <ActivityLogsModule />}
 
-      {/* TAB 5: DATABASE MANAGEMENT */}
+      {/* TAB 6: DATABASE MANAGEMENT */}
       {activeTab === 'database' && admin && (
         <DatabaseManagementModule admin={admin} onDataChanged={onDataChanged} />
       )}

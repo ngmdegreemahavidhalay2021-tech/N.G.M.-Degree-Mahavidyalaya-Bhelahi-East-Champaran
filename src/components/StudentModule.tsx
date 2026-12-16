@@ -67,6 +67,12 @@ import {
   generatePermanentPaperStudentId,
   matchPracticalSubject,
 } from '../services/collegeService';
+import {
+  getMasterSubjects,
+  getNepStudentEnrollments,
+  syncNepStudentEnrollmentsBatch,
+} from '../services/nepService';
+import type { MasterSubject, NepStudentEnrollment } from '../types';
 import { AddAcademicSemesterModal } from './SemesterModule';
 
 interface StudentModuleProps {
@@ -126,6 +132,8 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
   const [showSubjectMasterModal, setShowSubjectMasterModal] = useState(false);
   const [newSubjectName, setNewSubjectName] = useState('');
   const [subjectError, setSubjectError] = useState<string | null>(null);
+  const [confirmDeleteSubjectId, setConfirmDeleteSubjectId] = useState<string | null>(null);
+  const [deletingSubjectId, setDeletingSubjectId] = useState<string | null>(null);
 
   // Papers State
   const [papers, setPapers] = useState<AcademicPaper[]>([]);
@@ -172,6 +180,93 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
 
   // Copied token state
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
+
+  // NEP Canonical Profiles & Major Sync modal state
+  const [showNepProfilesModal, setShowNepProfilesModal] = useState(false);
+  const [nepEnrollments, setNepEnrollments] = useState<NepStudentEnrollment[]>([]);
+  const [nepMajorSubjects, setNepMajorSubjects] = useState<MasterSubject[]>([]);
+  const [selectedSyncMajorId, setSelectedSyncMajorId] = useState('');
+  const [loadingNepModal, setLoadingNepModal] = useState(false);
+  const [nepSyncFeedback, setNepSyncFeedback] = useState<string | null>(null);
+
+  const openNepProfilesModal = async () => {
+    setShowNepProfilesModal(true);
+    setNepSyncFeedback(null);
+    try {
+      setLoadingNepModal(true);
+      const [enrList, masterList] = await Promise.all([
+        getNepStudentEnrollments({
+          session: selectedSession,
+          semester: selectedSemester,
+        }),
+        getMasterSubjects(),
+      ]);
+      const majors = masterList.filter(
+        (m) => m.subjectType.toUpperCase() === 'MJC' && m.isActive !== false
+      );
+      setNepEnrollments(enrList);
+      setNepMajorSubjects(majors);
+      if (majors.length > 0 && !selectedSyncMajorId) {
+        setSelectedSyncMajorId(majors[0].id);
+      }
+    } catch (err: any) {
+      setNepSyncFeedback(err.message || 'Failed to load NEP Academic Profiles.');
+    } finally {
+      setLoadingNepModal(false);
+    }
+  };
+
+  const handleSyncDirectoryToNepMajor = async () => {
+    const major = nepMajorSubjects.find((m) => m.id === selectedSyncMajorId);
+    if (!major) {
+      setNepSyncFeedback('Select a Major Subject (MJC) from Central Subject Master first.');
+      return;
+    }
+    const matchingDirStudents = students.filter(
+      (s) =>
+        (!major.departmentId || s.departmentId === major.departmentId) &&
+        (!s.semester ||
+          s.semester.toLowerCase() === selectedSemester.toLowerCase() ||
+          selectedSemester.toLowerCase().includes(s.semester.toLowerCase()))
+    );
+    if (matchingDirStudents.length === 0) {
+      setNepSyncFeedback(
+        'No matching Directory student records found for this Major Department & Semester. You can also enroll students directly inside Subject Update.'
+      );
+      return;
+    }
+    try {
+      setLoadingNepModal(true);
+      const res = await syncNepStudentEnrollmentsBatch(
+        matchingDirStudents.map((s) => ({
+          rollNumber: s.rollNumber,
+          studentName: s.studentName,
+          fatherName: s.fatherName,
+          section: s.section,
+          session: selectedSession,
+          semester: selectedSemester,
+          departmentId: major.departmentId || s.departmentId,
+          departmentName: major.departmentName || '',
+          majorSubjectId: major.id,
+          majorSubjectCode: major.subjectCode,
+          majorSubjectName: major.subjectName,
+          sourceStudentId: s.id,
+        }))
+      );
+      setNepSyncFeedback(
+        `Synced ${res.upsertedCount} NEP profile(s) (${res.createdCount} new, ${res.updatedCount} updated) under ${major.subjectCode}.`
+      );
+      const refreshed = await getNepStudentEnrollments({
+        session: selectedSession,
+        semester: selectedSemester,
+      });
+      setNepEnrollments(refreshed);
+    } catch (err: any) {
+      setNepSyncFeedback(err.message || 'Sync failed.');
+    } finally {
+      setLoadingNepModal(false);
+    }
+  };
 
   // Manage candidates modal state
   const [candidateModalPaper, setCandidateModalPaper] = useState<AcademicPaper | null>(null);
@@ -426,14 +521,17 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
     }
   };
 
-  const handleDeletePracticalSubject = async (id: string, name: string) => {
-    const ok = window.confirm(`Remove "${name}" from Global Practical Subject Master?`);
-    if (!ok) return;
+  const handleDeletePracticalSubject = async (id: string) => {
     try {
+      setDeletingSubjectId(id);
+      setSubjectError(null);
       await deletePracticalSubject(id);
       setPracticalSubjects((prev) => prev.filter((s) => s.id !== id));
+      setConfirmDeleteSubjectId(null);
     } catch (err: any) {
-      alert(err.message || 'Failed to delete subject');
+      setSubjectError(err.message || 'Failed to delete subject');
+    } finally {
+      setDeletingSubjectId(null);
     }
   };
 
@@ -884,7 +982,15 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openNepProfilesModal}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 transition-all cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5 text-blue-400" />
+              <span>NEP Academic Profiles</span>
+            </button>
             <button
               onClick={() => setShowSubjectMasterModal(true)}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 transition-all"
@@ -1538,14 +1644,38 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
                         </span>
                       </td>
                       <td className="py-2 px-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() => handleDeletePracticalSubject(subj.id, subj.name)}
-                          className="p-1 text-slate-500 hover:text-rose-400"
-                          title="Delete Subject"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {confirmDeleteSubjectId === subj.id ? (
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={deletingSubjectId === subj.id}
+                              onClick={() => handleDeletePracticalSubject(subj.id)}
+                              className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              {deletingSubjectId === subj.id ? '...' : 'Confirm'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingSubjectId === subj.id}
+                              onClick={() => setConfirmDeleteSubjectId(null)}
+                              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] cursor-pointer disabled:opacity-50"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSubjectError(null);
+                              setConfirmDeleteSubjectId(subj.id);
+                            }}
+                            className="p-1 text-slate-500 hover:text-rose-400 cursor-pointer"
+                            title="Delete Subject"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -2048,6 +2178,112 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
               >
                 Close
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* NEP Canonical Academic Profiles & Major Sync Modal */}
+      {showNepProfilesModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="relative w-full max-w-4xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 max-h-[88vh] flex flex-col space-y-4">
+            <button
+              type="button"
+              onClick={() => setShowNepProfilesModal(false)}
+              className="absolute top-4 right-4 text-slate-400 hover:text-slate-200"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            <div>
+              <h3 className="text-lg font-bold text-slate-100">
+                NEP Student Academic Profiles ({selectedSession} • {selectedSemester})
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Canonical student roster isolating Session + Semester + Major (MJC) + Subject Update status for CIA Marks gating.
+              </p>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2 flex-1">
+                <span className="text-xs font-semibold text-slate-300 whitespace-nowrap">
+                  Sync to Major (MJC):
+                </span>
+                <select
+                  value={selectedSyncMajorId}
+                  onChange={(e) => setSelectedSyncMajorId(e.target.value)}
+                  className="flex-1 px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-100"
+                >
+                  {nepMajorSubjects.length === 0 ? (
+                    <option value="">No MJC Majors in Subject Master</option>
+                  ) : (
+                    nepMajorSubjects.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.subjectName} ({m.subjectCode})
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+              <button
+                type="button"
+                disabled={loadingNepModal || nepMajorSubjects.length === 0}
+                onClick={handleSyncDirectoryToNepMajor}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50 cursor-pointer shrink-0"
+              >
+                {loadingNepModal ? 'Syncing...' : 'Sync Directory Students'}
+              </button>
+            </div>
+
+            {nepSyncFeedback && (
+              <p className="text-xs text-emerald-400 font-medium">{nepSyncFeedback}</p>
+            )}
+
+            <div className="flex-1 overflow-auto border border-slate-800 rounded-xl">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-950 border-b border-slate-800 text-slate-400 uppercase font-semibold text-[10px]">
+                  <tr>
+                    <th className="py-2.5 px-3">Roll No</th>
+                    <th className="py-2.5 px-3">Student Name</th>
+                    <th className="py-2.5 px-3">Major (MJC)</th>
+                    <th className="py-2.5 px-3">Confirmed Subjects</th>
+                    <th className="py-2.5 px-3 text-center">Subject Update</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {nepEnrollments.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="py-10 text-center text-slate-500">
+                        No canonical NEP enrollments synced for {selectedSession} • {selectedSemester} yet.
+                      </td>
+                    </tr>
+                  ) : (
+                    nepEnrollments.map((std) => (
+                      <tr key={std.id} className="hover:bg-slate-800/40">
+                        <td className="py-2.5 px-3 font-mono font-bold text-slate-200">
+                          {std.rollNumber}
+                        </td>
+                        <td className="py-2.5 px-3 font-semibold text-slate-100">
+                          {std.studentName}
+                        </td>
+                        <td className="py-2.5 px-3 text-indigo-300 font-semibold">
+                          {std.majorSubjectName} ({std.majorSubjectCode})
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-300">
+                          {Object.entries(std.selectedSubjects || {})
+                            .flatMap(([type, list]) =>
+                              list.map((s) => `${type}:${s.subjectCode}`)
+                            )
+                            .join(', ') || 'Pending'}
+                        </td>
+                        <td className="py-2.5 px-3 text-center uppercase text-[10px] font-bold">
+                          {std.subjectUpdateStatus}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>

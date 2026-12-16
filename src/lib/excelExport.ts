@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import { PracticalExam, ExamStudent, RubricCriterion } from '../types';
+import { sanitizeSpreadsheetCell } from './spreadsheetSanitize';
 
 export function exportExamMarksToExcel(exam: PracticalExam, students: ExamStudent[], institutionName = 'NGM Degree Mahavidyalaya') {
   const rows: any[][] = [];
@@ -40,10 +41,10 @@ export function exportExamMarksToExcel(exam: PracticalExam, students: ExamStuden
 
     const row: any[] = [
       index + 1,
-      student.rollNo,
-      student.regNo || '-',
-      student.studentName,
-      student.batch || 'Batch 1',
+      sanitizeSpreadsheetCell(student.rollNo),
+      sanitizeSpreadsheetCell(student.regNo || '-'),
+      sanitizeSpreadsheetCell(student.studentName),
+      sanitizeSpreadsheetCell(student.batch || 'Batch 1'),
       student.attendance.toUpperCase(),
     ];
 
@@ -59,7 +60,7 @@ export function exportExamMarksToExcel(exam: PracticalExam, students: ExamStuden
     row.push(isPresent ? student.totalMarks : 'AB');
     row.push(isPresent ? `${student.percentage.toFixed(1)}%` : '0%');
     row.push(isPresent ? student.status.toUpperCase() : 'ABSENT');
-    row.push(student.remarks || '');
+    row.push(sanitizeSpreadsheetCell(student.remarks || ''));
 
     rows.push(row);
   });
@@ -136,16 +137,20 @@ export function exportExamMarksToCSV(exam: PracticalExam, students: ExamStudent[
 
   students.forEach((s) => {
     const isPresent = s.attendance === 'present';
+    const safeRoll = sanitizeSpreadsheetCell(String(s.rollNo || '')).replace(/"/g, '""');
+    const safeReg = sanitizeSpreadsheetCell(String(s.regNo || '')).replace(/"/g, '""');
+    const safeName = sanitizeSpreadsheetCell(String(s.studentName || '')).replace(/"/g, '""');
+    const safeRemarks = sanitizeSpreadsheetCell(String(s.remarks || '')).replace(/"/g, '""');
     const row = [
-      `"${s.rollNo}"`,
-      `"${s.regNo || ''}"`,
-      `"${s.studentName}"`,
+      `"${safeRoll}"`,
+      `"${safeReg}"`,
+      `"${safeName}"`,
       s.attendance.toUpperCase(),
       ...exam.rubricCriteria.map((c: RubricCriterion) => (isPresent ? (s.criteriaMarks?.[c.id] ?? 0) : 'AB')),
       isPresent ? s.totalMarks : 'AB',
       isPresent ? `${s.percentage.toFixed(1)}%` : '0%',
       isPresent ? s.status.toUpperCase() : 'ABSENT',
-      `"${(s.remarks || '').replace(/"/g, '""')}"`,
+      `"${safeRemarks}"`,
     ];
     lines.push(row.join(','));
   });

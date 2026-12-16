@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   Building2,
@@ -12,6 +12,9 @@ import {
   GraduationCap,
   ChevronDown,
   ChevronRight,
+  Sliders,
+  ClipboardList,
+  CheckSquare,
   X,
 } from 'lucide-react';
 
@@ -21,13 +24,17 @@ export type SidebarModuleKey =
   | 'semesters'
   | 'students'
   | 'subjects'
+  | 'major-config'
   | 'departments'
+  | 'subject-update'
+  | 'cia-marks'
   | 'builder'
   | 'links'
   | 'marks'
   | 'reports-data'
   | 'settings'
   | 'appearance-settings'
+  | 'incharges'
   | 'logs'
   | 'profile'
   | 'change-password';
@@ -65,6 +72,7 @@ const COLLAPSIBLE_GROUPS: MenuGroup[] = [
         matchKeys: ['students', 'academic-sessions', 'semesters'],
       },
       { key: 'subjects', label: 'Subject Management', icon: BookOpen },
+      { key: 'major-config', label: 'Major Subject Config', icon: Sliders },
       { key: 'departments', label: 'Department Management', icon: Building2 },
     ],
   },
@@ -72,13 +80,15 @@ const COLLAPSIBLE_GROUPS: MenuGroup[] = [
     id: 'examination',
     title: 'Examination Management',
     items: [
+      { key: 'subject-update', label: 'Subject Update', icon: ClipboardList },
+      { key: 'cia-marks', label: 'CIA Marks Entry', icon: CheckSquare },
       {
         key: 'builder',
         label: 'Practical Forms',
         icon: FileEdit,
         matchKeys: ['builder', 'links'],
       },
-      { key: 'marks', label: 'Marks Entry', icon: Award },
+      { key: 'marks', label: 'Practical Marks', icon: Award },
     ],
   },
 ];
@@ -86,10 +96,21 @@ const COLLAPSIBLE_GROUPS: MenuGroup[] = [
 const SETTINGS_MODULE_KEYS: SidebarModuleKey[] = [
   'settings',
   'appearance-settings',
+  'incharges',
   'logs',
   'profile',
   'change-password',
 ];
+
+function findParentGroupIdForModule(key: SidebarModuleKey): string | null {
+  for (const group of COLLAPSIBLE_GROUPS) {
+    const matched = group.items.some((item) =>
+      item.matchKeys ? item.matchKeys.includes(key) : item.key === key
+    );
+    if (matched) return group.id;
+  }
+  return null;
+}
 
 export const Sidebar: React.FC<SidebarProps> = ({
   activeModule,
@@ -100,17 +121,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isOpenMobile = false,
   onCloseMobile,
 }) => {
-  // Default collapsible groups to collapsed on initial load/refresh
-  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  // Single-accordion rule: only one parent menu may be expanded at a time (or null when all collapsed)
+  const [expandedGroupId, setExpandedGroupId] = useState<string | null>(() =>
+    findParentGroupIdForModule(activeModule)
+  );
+
+  // Sync expanded group cleanly whenever route/module changes externally (e.g., Dashboard cards or quick links)
+  useEffect(() => {
+    const targetGroupId = findParentGroupIdForModule(activeModule);
+    setExpandedGroupId(targetGroupId);
+  }, [activeModule]);
 
   const toggleGroup = (groupId: string) => {
-    setExpandedGroups((prev) => ({
-      ...prev,
-      [groupId]: !prev[groupId],
-    }));
+    setExpandedGroupId((prev) => (prev === groupId ? null : groupId));
   };
 
   const handleSelect = (key: SidebarModuleKey) => {
+    const targetGroupId = findParentGroupIdForModule(key);
+    setExpandedGroupId(targetGroupId);
     onSelectModule(key);
     if (onCloseMobile) onCloseMobile();
   };
@@ -120,7 +148,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const settingsActive = SETTINGS_MODULE_KEYS.includes(activeModule);
 
   const renderGroup = (group: MenuGroup) => {
-    const isExpanded = !!expandedGroups[group.id];
+    const isExpanded = expandedGroupId === group.id;
     const hasActiveChild = group.items.some((i) =>
       i.matchKeys ? i.matchKeys.includes(activeModule) : i.key === activeModule
     );
@@ -130,6 +158,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={() => toggleGroup(group.id)}
+          aria-expanded={isExpanded}
           className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[11px] font-bold uppercase tracking-wider transition-colors cursor-pointer ${
             hasActiveChild
               ? 'text-blue-400 bg-blue-500/10'
@@ -223,7 +252,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        {/* Clean Hierarchical Navigation */}
+        {/* Clean Single-Accordion Navigation */}
         <nav className="flex-1 p-3 space-y-2 overflow-y-auto custom-scrollbar">
           {/* 1. Dashboard */}
           <button
@@ -240,13 +269,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 overviewActive ? 'text-white' : 'text-blue-400'
               }`}
             />
-            <span className="truncate">Admin Dashboard</span>
+            <span className="truncate">Dashboard</span>
           </button>
 
           {/* 2. Academic Management & 3. Examination Management */}
           {COLLAPSIBLE_GROUPS.map(renderGroup)}
 
-          {/* 4. Reports & Data (Icon + Name only, no count badge) */}
+          {/* 4. Reports & Data (Icon + Name only) */}
           <button
             type="button"
             onClick={() => handleSelect('reports-data')}

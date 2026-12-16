@@ -212,7 +212,7 @@ export function subscribeToSubjects(
     q,
     (snap) => {
       const list: Subject[] = [];
-      snap.forEach((d) => list.push({ id: d.id, ...d.data() } as Subject));
+      snap.forEach((d) => list.push({ ...(d.data() as Omit<Subject, 'id'>), id: d.id } as Subject));
       list.sort((a, b) => a.code.localeCompare(b.code));
       callback(list);
     },
@@ -230,7 +230,7 @@ export async function getSubjects(departmentId?: string): Promise<Subject[]> {
     const q = departmentId ? query(colRef, where('departmentId', '==', departmentId)) : colRef;
     const snap = await getDocs(q);
     const list: Subject[] = [];
-    snap.forEach((d) => list.push({ id: d.id, ...d.data() } as Subject));
+    snap.forEach((d) => list.push({ ...(d.data() as Omit<Subject, 'id'>), id: d.id } as Subject));
     return list.sort((a, b) => a.code.localeCompare(b.code));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'subjects');
@@ -296,6 +296,14 @@ export function normalizeSemester(sem: string | undefined | null): string {
 function generateSecureToken(): string {
   const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
   let token = '';
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(24);
+    globalThis.crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i++) {
+      token += chars.charAt(bytes[i] % chars.length);
+    }
+    return token;
+  }
   for (let i = 0; i < 24; i++) {
     token += chars.charAt(Math.floor(Math.random() * chars.length));
   }
@@ -2418,7 +2426,7 @@ export function subscribeToPracticalSubjects(
     colRef,
     (snap) => {
       const list: PracticalSubject[] = [];
-      snap.forEach((d) => list.push({ id: d.id, ...d.data() } as PracticalSubject));
+      snap.forEach((d) => list.push({ ...(d.data() as Omit<PracticalSubject, 'id'>), id: d.id } as PracticalSubject));
       list.sort((a, b) => a.name.localeCompare(b.name));
       callback(list);
     },
@@ -2453,7 +2461,7 @@ export async function getPracticalSubjects(): Promise<PracticalSubject[]> {
     }
 
     const list: PracticalSubject[] = [];
-    snap.forEach((d) => list.push({ id: d.id, ...d.data() } as PracticalSubject));
+    snap.forEach((d) => list.push({ ...(d.data() as Omit<PracticalSubject, 'id'>), id: d.id } as PracticalSubject));
     return list.sort((a, b) => a.name.localeCompare(b.name));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'practicalSubjects');
@@ -2830,8 +2838,14 @@ export async function deletePaperStudent(id: string): Promise<void> {
 // ==================== EXAMINER ASSIGNMENTS ====================
 
 export function generateSecureExaminerToken(): string {
-  const rand = Math.random().toString(36).substring(2, 12);
   const time = Date.now().toString(36);
+  if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(12);
+    globalThis.crypto.getRandomValues(bytes);
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    return `tok_${time}_${hex}`;
+  }
+  const rand = Math.random().toString(36).substring(2, 12);
   return `tok_${time}_${rand}`;
 }
 
@@ -3212,7 +3226,7 @@ export async function updateAdminProfile(
 export async function changeAdminPassword(
   payload: { currentPassword: string; newPassword: string; confirmPassword: string },
   token: string
-): Promise<{ success: boolean; message?: string; error?: string }> {
+): Promise<{ success: boolean; message?: string; newToken?: string; error?: string }> {
   try {
     const res = await fetch('/api/admin/change-password', {
       method: 'POST',
@@ -3226,7 +3240,7 @@ export async function changeAdminPassword(
     if (!res.ok) {
       return { success: false, error: data.error || data.message || 'Failed to change password' };
     }
-    return { success: true, message: data.message };
+    return { success: true, message: data.message, newToken: data.newToken };
   } catch (err: any) {
     return { success: false, error: err.message || 'Network error' };
   }

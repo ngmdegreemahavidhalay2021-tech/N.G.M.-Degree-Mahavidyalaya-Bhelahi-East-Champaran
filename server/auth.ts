@@ -1,6 +1,13 @@
 import crypto from 'node:crypto';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'practical-exam-marks-mgmt-secret-salt-2026';
+const JWT_SECRET =
+  process.env.JWT_SECRET ||
+  (() => {
+    if (process.env.NODE_ENV === 'production') {
+      console.warn('[AUTH] JWT_SECRET environment variable is not set; using ephemeral secret.');
+    }
+    return crypto.randomBytes(32).toString('hex');
+  })();
 
 export interface AdminPayload {
   uid: string;
@@ -62,8 +69,10 @@ export function verifyPassword(password: string, stored: string): boolean {
  */
 export function createSessionToken(payload: Record<string, any>, expiresInSeconds = 86400): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-  const exp = Math.floor(Date.now() / 1000) + expiresInSeconds;
-  const body = Buffer.from(JSON.stringify({ ...payload, exp })).toString('base64url');
+  const nowMs = Date.now();
+  const iat = Math.floor(nowMs / 1000);
+  const exp = iat + expiresInSeconds;
+  const body = Buffer.from(JSON.stringify({ ...payload, iat, iatMs: nowMs, exp })).toString('base64url');
   const signature = crypto
     .createHmac('sha256', JWT_SECRET)
     .update(`${header}.${body}`)

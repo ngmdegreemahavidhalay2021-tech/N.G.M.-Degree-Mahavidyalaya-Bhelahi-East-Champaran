@@ -1,4 +1,13 @@
-export type ErpCacheKey = 'collegeStats' | 'practicalMarks' | 'memoSelection' | 'subjectTypes';
+export type ErpCacheKey =
+  | 'collegeStats'
+  | 'practicalMarks'
+  | 'memoSelection'
+  | 'subjectTypes'
+  | 'nepMaster'
+  | 'nepRules'
+  | 'majorIncharges'
+  | 'subjectUpdate'
+  | 'ciaMarks';
 
 const registry = new Map<ErpCacheKey, Set<() => void>>();
 

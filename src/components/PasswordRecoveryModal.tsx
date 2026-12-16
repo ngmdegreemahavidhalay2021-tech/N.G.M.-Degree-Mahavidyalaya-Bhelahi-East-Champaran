@@ -186,7 +186,7 @@ export const PasswordRecoveryModal: React.FC<PasswordRecoveryModalProps> = ({
           </form>
         ) : (
           <form onSubmit={handleResetPassword} className="space-y-4">
-            {codeHint && (
+            {codeHint ? (
               <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs">
                 <p className="font-semibold text-amber-300">Verification Code Dispatched:</p>
                 <p className="font-mono text-base font-bold text-amber-400 mt-0.5 tracking-wider">
@@ -195,6 +195,10 @@ export const PasswordRecoveryModal: React.FC<PasswordRecoveryModalProps> = ({
                 <p className="text-[10px] text-slate-400 mt-1">
                   This verification code is valid for 15 minutes.
                 </p>
+              </div>
+            ) : (
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 text-xs">
+                Enter the 6-digit verification code dispatched for <span className="font-semibold text-slate-100">{recoveryEmail}</span>. Verification codes expire after 15 minutes.
               </div>
             )}
 

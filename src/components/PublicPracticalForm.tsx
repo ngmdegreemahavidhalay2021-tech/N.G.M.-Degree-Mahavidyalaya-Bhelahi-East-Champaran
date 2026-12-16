@@ -828,14 +828,25 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
       return;
     }
 
-    const num = Number(val);
-    if (!isNaN(num) && num > maxMarks) {
-      alert(`Marks cannot exceed maximum marks (${maxMarks}).`);
-      return;
-    }
-    if (!isNaN(num) && num < 0) {
-      alert('Marks cannot be negative.');
-      return;
+    const trimmed = val.trim();
+    if (trimmed !== '') {
+      if (/[eE+]/.test(trimmed)) {
+        alert('Please enter a valid numeric mark.');
+        return;
+      }
+      const num = Number(trimmed);
+      if (Number.isNaN(num) || !Number.isFinite(num)) {
+        alert('Please enter a valid numeric mark.');
+        return;
+      }
+      if (num > maxMarks) {
+        alert(`Marks cannot exceed maximum marks (${maxMarks}).`);
+        return;
+      }
+      if (num < 0) {
+        alert('Marks cannot be negative.');
+        return;
+      }
     }
 
     dirtyStudentIdsRef.current.add(studentId);

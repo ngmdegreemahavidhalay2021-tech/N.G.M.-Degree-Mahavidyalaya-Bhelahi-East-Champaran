@@ -1,0 +1,125 @@
+rules_version = '2';
+service cloud.firestore {
+  // DRAFT ONLY — DO NOT DEPLOY DIRECTLY WITHOUT MIGRATING EXISTING CLIENT SDK CALLS
+  // IN src/services/collegeService.ts & src/components/PublicPracticalForm.tsx TO
+  // AUTHENTICATED FIREBASE AUTH SESSIONS OR EXPRESS BACKEND PROXY ROUTES (/api/*).
+  match /databases/{database}/documents {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    // Lock down sensitive administrative & token collections to Firebase-Auth Admins
+    match /admins/{adminId} {
+      allow read: if isAuthenticated() && (request.auth.uid == adminId || isAdmin());
+      allow write: if isAdmin();
+    }
+
+    match /systemSettings/{settingId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /majorIncharges/{inchargeId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /masterSubjects/{subjectId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /nepEligibilityRules/{ruleId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /nepStudentEnrollments/{enrollmentId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /nepSubjectUpdateForms/{formId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /studentSubjectSelections/{selectionId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /ciaForms/{formId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /ciaMarks/{markId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Immutable deletion logs: never client-deletable or editable
+    match /deletionAuditLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    match /activityLogs/{logId} {
+      allow read, create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // Legacy / Practical Examination collections (Admin write; explicit collection listing)
+    match /departments/{departmentId} {
+      allow read, write: if isAdmin();
+    }
+    match /subjects/{subjectId} {
+      allow read, write: if isAdmin();
+    }
+    match /practicalForms/{formId} {
+      allow read, write: if isAdmin();
+    }
+    match /students/{studentId} {
+      allow read, write: if isAdmin();
+    }
+    match /formEnrollments/{enrollmentId} {
+      allow read, write: if isAdmin();
+    }
+    match /marks/{markId} {
+      allow read, write: if isAdmin();
+    }
+    match /academicSessions/{sessionId} {
+      allow read, write: if isAdmin();
+    }
+    match /academicPapers/{paperId} {
+      allow read, write: if isAdmin();
+    }
+    match /practicalSubjects/{subjectId} {
+      allow read, write: if isAdmin();
+    }
+    match /paperStudents/{studentId} {
+      allow read, write: if isAdmin();
+    }
+    match /examinerAssignments/{assignmentId} {
+      allow read, write: if isAdmin();
+    }
+    match /memoSheetConfigs/{configId} {
+      allow read, write: if isAdmin();
+    }
+    match /practicalMarksFmSettings/{configId} {
+      allow read, write: if isAdmin();
+    }
+    match /academicSemesters/{semesterId} {
+      allow read, write: if isAdmin();
+    }
+    match /subjectTypes/{typeId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Default deny for everything else
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

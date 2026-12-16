@@ -195,6 +195,9 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
       );
 
       if (res.success) {
+        if (res.newToken) {
+          localStorage.setItem('admin_session_token', res.newToken);
+        }
         setPasswordSuccessMsg(res.message || 'Password changed successfully!');
         setCurrentPassword('');
         setNewPassword('');

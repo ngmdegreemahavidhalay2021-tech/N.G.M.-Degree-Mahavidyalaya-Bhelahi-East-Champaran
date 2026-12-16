@@ -113,6 +113,8 @@ export interface AdminRecord {
   photoUrl?: string;
   role: 'admin';
   passwordHash: string;
+  passwordUpdatedAt?: string;
+  tokenVersion?: number;
   institutionName?: string;
   createdAt: string;
   updatedAt: string;
@@ -330,6 +332,8 @@ export async function getAdminByLoginServer(identifier: string): Promise<AdminRe
       email: local.adminEmail || '',
       role: 'admin',
       passwordHash: local.adminPasswordHash,
+      passwordUpdatedAt: local.passwordUpdatedAt,
+      tokenVersion: local.tokenVersion,
       institutionName: local.institutionName,
       createdAt: local.bootstrappedAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -340,24 +344,43 @@ export async function getAdminByLoginServer(identifier: string): Promise<AdminRe
 }
 
 /**
- * Updates an admin's password in Firestore
+ * Updates an admin's password in Firestore and increments tokenVersion to revoke prior session tokens
  */
 export async function updateAdminPasswordServer(
   adminUid: string,
   newPasswordHash: string
-): Promise<void> {
+): Promise<{ updatedAt: string; tokenVersion: number }> {
   const db = getDb();
   const now = new Date().toISOString();
-  await updateDoc(doc(db, 'admins', adminUid), {
+  const adminRef = doc(db, 'admins', adminUid);
+  let nextTokenVersion = 2;
+  try {
+    const existingSnap = await getDoc(adminRef);
+    if (existingSnap.exists()) {
+      const existingVer = Number((existingSnap.data() as any).tokenVersion || 1);
+      if (Number.isFinite(existingVer) && existingVer >= 1) {
+        nextTokenVersion = existingVer + 1;
+      }
+    }
+  } catch {
+    // Fallback to incrementing default version
+  }
+
+  await updateDoc(adminRef, {
     passwordHash: newPasswordHash,
+    passwordUpdatedAt: now,
+    tokenVersion: nextTokenVersion,
     updatedAt: now,
   });
 
   const local = readLocalFile();
   if (local) {
     local.adminPasswordHash = newPasswordHash;
+    local.passwordUpdatedAt = now;
+    local.tokenVersion = nextTokenVersion;
     syncLocalFile(local);
   }
+  return { updatedAt: now, tokenVersion: nextTokenVersion };
 }
 
 /**
@@ -383,6 +406,8 @@ export async function getAdminByIdServer(adminUid: string): Promise<AdminRecord 
       email: local.adminEmail || '',
       role: 'admin',
       passwordHash: local.adminPasswordHash || '',
+      passwordUpdatedAt: local.passwordUpdatedAt,
+      tokenVersion: local.tokenVersion,
       institutionName: local.institutionName,
       createdAt: local.bootstrappedAt || new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -625,3 +650,72 @@ function syncLocalFile(data: any): void {
     // Ignore in read-only / serverless environments
   }
 }
+
+export async function saveRecoveryCodeServer(
+  uid: string,
+  codeHash: string,
+  expiresAtMs: number
+): Promise<void> {
+  const db = getDb();
+  await setDoc(doc(db, 'systemSettings', `recovery_${uid}`), {
+    uid,
+    codeHash,
+    expiresAtMs,
+    used: false,
+    failedAttempts: 0,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function getRecoveryCodeServer(
+  uid: string
+): Promise<{ codeHash: string; expiresAtMs: number; used: boolean; failedAttempts: number } | null> {
+  const db = getDb();
+  const snap = await getDoc(doc(db, 'systemSettings', `recovery_${uid}`));
+  if (!snap.exists()) return null;
+  const data = snap.data() as any;
+  return {
+    codeHash: String(data.codeHash || ''),
+    expiresAtMs: Number(data.expiresAtMs || 0),
+    used: Boolean(data.used),
+    failedAttempts: Number(data.failedAttempts || 0),
+  };
+}
+
+export async function incrementRecoveryFailedAttemptServer(
+  uid: string,
+  maxAttempts = 5
+): Promise<number> {
+  const db = getDb();
+  const ref = doc(db, 'systemSettings', `recovery_${uid}`);
+  const snap = await getDoc(ref);
+  const current = snap.exists() ? Number((snap.data() as any).failedAttempts || 0) : 0;
+  const next = current + 1;
+  const updates: Record<string, any> = {
+    failedAttempts: next,
+    updatedAt: new Date().toISOString(),
+  };
+  if (next >= maxAttempts) {
+    updates.used = true;
+    updates.codeHash = '';
+    updates.expiresAtMs = 0;
+  }
+  await setDoc(ref, updates, { merge: true });
+  return next;
+}
+
+export async function clearRecoveryCodeServer(uid: string): Promise<void> {
+  const db = getDb();
+  await setDoc(
+    doc(db, 'systemSettings', `recovery_${uid}`),
+    {
+      used: true,
+      codeHash: '',
+      expiresAtMs: 0,
+      failedAttempts: 0,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  );
+}
+

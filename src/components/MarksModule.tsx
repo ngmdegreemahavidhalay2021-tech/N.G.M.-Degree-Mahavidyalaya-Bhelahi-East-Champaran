@@ -288,14 +288,25 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
       return;
     }
 
-    const num = Number(val);
-    if (!isNaN(num) && num > currentForm.maxMarks) {
-      alert(`Marks cannot exceed maximum marks (${currentForm.maxMarks}).`);
-      return;
-    }
-    if (!isNaN(num) && num < 0) {
-      alert('Marks cannot be negative.');
-      return;
+    const trimmed = val.trim();
+    if (trimmed !== '') {
+      if (/[eE+]/.test(trimmed)) {
+        alert('Please enter a valid numeric mark.');
+        return;
+      }
+      const num = Number(trimmed);
+      if (Number.isNaN(num) || !Number.isFinite(num)) {
+        alert('Please enter a valid numeric mark.');
+        return;
+      }
+      if (num > currentForm.maxMarks) {
+        alert(`Marks cannot exceed maximum marks (${currentForm.maxMarks}).`);
+        return;
+      }
+      if (num < 0) {
+        alert('Marks cannot be negative.');
+        return;
+      }
     }
 
     dirtyStudentIdsRef.current.add(studentId);
@@ -416,9 +427,18 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
   const handleSaveIndividual = async () => {
     if (!currentForm || !selectedIndivStudent || isEnrollmentSubjectLocked(selectedIndivStudent)) return;
 
-    const numMarks = indivMarks !== '' ? Number(indivMarks) : null;
+    const trimmedIndiv = indivMarks.trim();
+    if (trimmedIndiv !== '' && /[eE+]/.test(trimmedIndiv)) {
+      alert('Please enter a valid numeric mark.');
+      return;
+    }
+    const numMarks = trimmedIndiv !== '' ? Number(trimmedIndiv) : null;
 
     if (numMarks !== null) {
+      if (Number.isNaN(numMarks) || !Number.isFinite(numMarks)) {
+        alert('Please enter a valid numeric mark.');
+        return;
+      }
       if (numMarks > currentForm.maxMarks) {
         alert(`Marks cannot exceed ${currentForm.maxMarks}`);
         return;
@@ -427,7 +447,7 @@ export const MarksModule: React.FC<MarksModuleProps> = ({
         alert('Marks cannot be negative.');
         return;
       }
-      if (!currentForm.allowDecimals && indivMarks.includes('.')) {
+      if (!currentForm.allowDecimals && trimmedIndiv.includes('.')) {
         alert('Decimals are not permitted.');
         return;
       }

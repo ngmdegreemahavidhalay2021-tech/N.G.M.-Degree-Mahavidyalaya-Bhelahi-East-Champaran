@@ -85,8 +85,15 @@ export const CreateExamModal: React.FC<CreateExamModalProps> = ({
 
     try {
       setLoading(true);
-      // Generate secure unique access key for external examiner portal
-      const accessKey = `eval_${Math.random().toString(36).substring(2, 10)}_${Date.now().toString(36)}`;
+      // Generate cryptographically random unique access key for external examiner portal
+      const randBytes = new Uint8Array(6);
+      if (typeof globalThis !== 'undefined' && globalThis.crypto?.getRandomValues) {
+        globalThis.crypto.getRandomValues(randBytes);
+      } else {
+        for (let i = 0; i < randBytes.length; i++) randBytes[i] = Math.floor(Math.random() * 256);
+      }
+      const randHex = Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+      const accessKey = `eval_${randHex}_${Date.now().toString(36)}`;
 
       const examId = await createPracticalExam({
         title: title.trim(),

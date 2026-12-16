@@ -42,6 +42,11 @@ import { AcademicSessionModule } from './components/AcademicSessionModule';
 import { SemesterModule } from './components/SemesterModule';
 import { ReportsAndDataModule, ReportsDataTab } from './components/ReportsAndDataModule';
 import { SettingsModule, SettingsTab } from './components/SettingsModule';
+import { MajorSubjectConfigModule } from './components/MajorSubjectConfigModule';
+import { SubjectUpdateAdminModule } from './components/SubjectUpdateAdminModule';
+import { CiaMarksAdminModule } from './components/CiaMarksAdminModule';
+import { PublicSubjectUpdateForm } from './components/PublicSubjectUpdateForm';
+import { PublicCiaMarksForm } from './components/PublicCiaMarksForm';
 import {
   Department,
   Subject,
@@ -84,6 +89,7 @@ export default function App() {
   const [settingsAccountTab, setSettingsAccountTab] = useState<'profile' | 'password'>('profile');
   const [selectedFormForMarks, setSelectedFormForMarks] = useState<string | undefined>();
   const [publicFormToken, setPublicFormToken] = useState<string | null>(null);
+  const [publicPortalMode, setPublicPortalMode] = useState<'practical' | 'subject-update' | 'cia'>('practical');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // College Data Models
@@ -178,7 +184,15 @@ export default function App() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const token = params.get('token') || params.get('key');
+    const modeParam = (params.get('mode') || '').toLowerCase();
     if (token) {
+      if (modeParam === 'subject-update') {
+        setPublicPortalMode('subject-update');
+      } else if (modeParam === 'cia') {
+        setPublicPortalMode('cia');
+      } else {
+        setPublicPortalMode('practical');
+      }
       setPublicFormToken(token);
     }
 
@@ -446,16 +460,36 @@ export default function App() {
     );
   }
 
-  // Public Teacher / Examiner Form Route
+  // Public Teacher / Examiner / Major Incharge Routes
   if (publicFormToken) {
+    const exitPublic = () => {
+      setPublicFormToken(null);
+      setPublicPortalMode('practical');
+      window.history.replaceState({}, '', '/');
+    };
+    if (publicPortalMode === 'subject-update') {
+      return (
+        <PublicSubjectUpdateForm
+          token={publicFormToken}
+          collegeName={collegeName}
+          onExit={exitPublic}
+        />
+      );
+    }
+    if (publicPortalMode === 'cia') {
+      return (
+        <PublicCiaMarksForm
+          token={publicFormToken}
+          collegeName={collegeName}
+          onExit={exitPublic}
+        />
+      );
+    }
     return (
       <PublicPracticalForm
         token={publicFormToken}
         collegeName={collegeName}
-        onExit={() => {
-          setPublicFormToken(null);
-          window.history.replaceState({}, '', '/');
-        }}
+        onExit={exitPublic}
       />
     );
   }
@@ -514,6 +548,8 @@ export default function App() {
             setSettingsTab('general');
           } else if (key === 'appearance-settings') {
             setSettingsTab('customization');
+          } else if (key === 'incharges') {
+            setSettingsTab('incharges');
           } else if (key === 'logs') {
             setSettingsTab('logs');
           } else if (key === 'profile') {
@@ -807,6 +843,35 @@ export default function App() {
             />
           )}
 
+          {/* MAJOR-WISE NEP SUBJECT CONFIGURATION */}
+          {activeModule === 'major-config' && (
+            <MajorSubjectConfigModule departments={departments} />
+          )}
+
+          {/* SEPARATE MAJOR-WISE SUBJECT UPDATE MANAGEMENT */}
+          {activeModule === 'subject-update' && (
+            <SubjectUpdateAdminModule
+              departments={departments}
+              directoryStudents={students}
+              onOpenPublicPreview={(token) => {
+                setPublicPortalMode('subject-update');
+                setPublicFormToken(token);
+              }}
+            />
+          )}
+
+          {/* SEPARATE CIA MARKS ENTRY MANAGEMENT */}
+          {activeModule === 'cia-marks' && (
+            <CiaMarksAdminModule
+              departments={departments}
+              collegeName={collegeName}
+              onOpenPublicPreview={(token) => {
+                setPublicPortalMode('cia');
+                setPublicFormToken(token);
+              }}
+            />
+          )}
+
           {/* MODULE 4: PRACTICAL FORM BUILDER */}
           {activeModule === 'builder' && (
             <FormBuilderModule
@@ -876,13 +941,18 @@ export default function App() {
               collegeName={collegeName}
               admin={admin}
               onOpenMarksManagement={() => setActiveModule('marks')}
+              onOpenSettingsDatabase={() => {
+                setSettingsTab('database');
+                setActiveModule('settings');
+              }}
               onDataChanged={loadCollegeDatabase}
             />
           )}
 
-          {/* UNIFIED SETTINGS HUB (General, Customization, Profile & Password, Activity Logs, Database) */}
+          {/* UNIFIED SETTINGS HUB (General, Customization, Profile & Password, Major Incharges, Activity Logs, Database) */}
           {(activeModule === 'settings' ||
             activeModule === 'appearance-settings' ||
+            activeModule === 'incharges' ||
             activeModule === 'logs' ||
             activeModule === 'profile' ||
             activeModule === 'change-password') && (
@@ -899,6 +969,7 @@ export default function App() {
               bootstrapStatus={bootstrapStatus}
               appearanceSettings={appearanceSettings}
               collegeName={collegeName}
+              departments={departments}
               onAdminThemeModeChange={handleAdminThemeModeChange}
               onAppearanceChanged={handleAppearanceChanged}
               onUpdateInstitutionName={(name) => {

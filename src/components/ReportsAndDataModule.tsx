@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   BarChart3,
   FileText,
@@ -16,6 +16,8 @@ import {
   Lock,
   ArrowRight,
   TrendingUp,
+  Database,
+  Download,
 } from 'lucide-react';
 import {
   AdminProfile,
@@ -29,7 +31,8 @@ import { ReportsModule } from './ReportsModule';
 import { ExportCenterModule } from './ExportCenterModule';
 import { MemoSheetModule } from './MemoSheetModule';
 import { PracticalMarksGeneratorModule } from './PracticalMarksGeneratorModule';
-import { DatabaseManagementModule } from './DatabaseManagementModule';
+import { NepCiaReportsPanel } from './NepCiaReportsPanel';
+import { downloadSessionBackupSnapshot } from '../services/databaseManagementService';
 
 export type ReportsDataTab = 'analytics' | 'reports' | 'export' | 'memo' | 'marks' | 'files';
 
@@ -44,6 +47,7 @@ interface ReportsAndDataModuleProps {
   collegeName: string;
   admin: AdminProfile | null;
   onOpenMarksManagement: () => void;
+  onOpenSettingsDatabase: () => void;
   onDataChanged: () => Promise<void> | void;
 }
 
@@ -71,8 +75,13 @@ export const ReportsAndDataModule: React.FC<ReportsAndDataModuleProps> = ({
   collegeName,
   admin,
   onOpenMarksManagement,
-  onDataChanged,
+  onOpenSettingsDatabase,
 }) => {
+  const [reportsSubView, setReportsSubView] = useState<'practical' | 'subject-update' | 'cia'>('practical');
+  const [backupSessionName, setBackupSessionName] = useState('2025-29');
+  const [downloadingBackup, setDownloadingBackup] = useState(false);
+  const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
+
   const totalEvaluatedOrPending = stats.totalMarksSubmitted + stats.pendingMarksEntries;
   const completionPct =
     totalEvaluatedOrPending > 0
@@ -83,6 +92,19 @@ export const ReportsAndDataModule: React.FC<ReportsAndDataModuleProps> = ({
   const draftFormsCount = forms.filter((f) => f.status === 'draft').length;
   const closedFormsCount = forms.filter((f) => f.status === 'closed').length;
   const lockedFormsCount = forms.filter((f) => f.isMarksLocked || f.isGlobalMarksLocked).length;
+
+  const handleQuickBackupDownload = async () => {
+    try {
+      setDownloadingBackup(true);
+      setBackupFeedback(null);
+      const res = await downloadSessionBackupSnapshot(backupSessionName);
+      setBackupFeedback(`Downloaded "${res.filename}" (${res.totalRecords} records).`);
+    } catch (err: any) {
+      setBackupFeedback(err.message || 'Failed to generate session snapshot backup.');
+    } finally {
+      setDownloadingBackup(false);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -95,7 +117,7 @@ export const ReportsAndDataModule: React.FC<ReportsAndDataModuleProps> = ({
               <h1 className="text-lg sm:text-xl font-bold text-slate-100">Reports &amp; Data</h1>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
-              Unified hub for examination analytics, reports, Excel/ZIP exports, memo sheets, marks file generation, and storage file management.
+              Unified hub for Practical, NEP Subject Update, and CIA Marks analytics, reports, Excel/ZIP exports, memo sheets, marks file generation, and export snapshots.
             </p>
           </div>
         </div>
@@ -129,7 +151,7 @@ export const ReportsAndDataModule: React.FC<ReportsAndDataModuleProps> = ({
         </div>
       </div>
 
-      {/* TAB 1: ANALYTICS (Uses already-loaded dashboard/college data — zero extra Firestore reads) */}
+      {/* TAB 1: ANALYTICS */}
       {activeTab === 'analytics' && (
         <div className="space-y-6">
           {/* Primary Metric Grid */}
@@ -159,18 +181,18 @@ export const ReportsAndDataModule: React.FC<ReportsAndDataModuleProps> = ({
             <div className="p-4 bg-slate-900 border border-slate-800 rounded-2xl">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-emerald-400 uppercase tracking-wider">
-                  Marks Submitted
+                  Practical Marks Submitted
                 </span>
                 <CheckCircle2 className="w-4 h-4 text-emerald-400" />
               </div>
               <p className="text-2xl font-bold text-emerald-300 mt-1.5">{stats.totalMarksSubmitted}</p>
-              <p className="text-[11px] text-slate-500 mt-0.5">{completionPct}% overall completion</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">{completionPct}% practical completion</p>
             </div>
 
             <div className="p-4 bg-slate-900 border border-slate-800 rounded-2xl">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold text-amber-400 uppercase tracking-wider">
-                  Pending Entries
+                  Practical Pending
                 </span>
                 <Clock className="w-4 h-4 text-amber-400" />
               </div>
@@ -179,11 +201,18 @@ export const ReportsAndDataModule: React.FC<ReportsAndDataModuleProps> = ({
             </div>
           </div>
 
+          {/* Isolated NEP Subject Update & CIA Snapshot */}
+          <NepCiaReportsPanel
+            mode="analytics"
+            departments={departments}
+            collegeName={collegeName}
+          />
+
           {/* Evaluation Progress & Practical Forms Breakdown */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold text-slate-100">Overall Evaluation Progress</h2>
+                <h2 className="text-sm font-bold text-slate-100">Practical Evaluation Progress</h2>
                 <span className="text-xs font-mono font-bold text-blue-400">{completionPct}%</span>
               </div>
               <div className="w-full h-3 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
@@ -320,25 +349,86 @@ export const ReportsAndDataModule: React.FC<ReportsAndDataModuleProps> = ({
         </div>
       )}
 
-      {/* TAB 2: REPORTS */}
+      {/* TAB 2: REPORTS (Strictly separated Practical vs Subject Update vs CIA Marks) */}
       {activeTab === 'reports' && (
-        <ReportsModule
-          departments={departments}
-          subjects={subjects}
-          forms={forms}
-          students={students}
-          collegeName={collegeName}
-        />
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2 bg-slate-900 border border-slate-800 p-2 rounded-xl">
+            <button
+              type="button"
+              onClick={() => setReportsSubView('practical')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                reportsSubView === 'practical'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Practical Examination Reports
+            </button>
+            <button
+              type="button"
+              onClick={() => setReportsSubView('subject-update')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                reportsSubView === 'subject-update'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              NEP Subject Update Report
+            </button>
+            <button
+              type="button"
+              onClick={() => setReportsSubView('cia')}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                reportsSubView === 'cia'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              CIA Marks Report
+            </button>
+          </div>
+
+          {reportsSubView === 'practical' && (
+            <ReportsModule
+              departments={departments}
+              subjects={subjects}
+              forms={forms}
+              students={students}
+              collegeName={collegeName}
+            />
+          )}
+          {reportsSubView === 'subject-update' && (
+            <NepCiaReportsPanel
+              mode="subject-update-report"
+              departments={departments}
+              collegeName={collegeName}
+            />
+          )}
+          {reportsSubView === 'cia' && (
+            <NepCiaReportsPanel
+              mode="cia-report"
+              departments={departments}
+              collegeName={collegeName}
+            />
+          )}
+        </div>
       )}
 
       {/* TAB 3: EXPORT */}
       {activeTab === 'export' && (
-        <ExportCenterModule
-          departments={departments}
-          subjects={subjects}
-          forms={forms}
-          collegeName={collegeName}
-        />
+        <div className="space-y-5">
+          <NepCiaReportsPanel
+            mode="export-shortcuts"
+            departments={departments}
+            collegeName={collegeName}
+          />
+          <ExportCenterModule
+            departments={departments}
+            subjects={subjects}
+            forms={forms}
+            collegeName={collegeName}
+          />
+        </div>
       )}
 
       {/* TAB 4: MEMO */}
@@ -352,9 +442,64 @@ export const ReportsAndDataModule: React.FC<ReportsAndDataModuleProps> = ({
         />
       )}
 
-      {/* TAB 6: FILES (Database & Storage / Backup Files Management) */}
-      {activeTab === 'files' && admin && (
-        <DatabaseManagementModule admin={admin} onDataChanged={onDataChanged} />
+      {/* TAB 6: FILES (Backup Snapshots & Export Files — without duplicating Settings Database Management) */}
+      {activeTab === 'files' && (
+        <div className="space-y-5">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-100">
+                  Session Backup Snapshots &amp; Archive Files
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Export complete JSON archive snapshots by academic session, or open Database Management in Settings for storage administration.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenSettingsDatabase}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer shrink-0"
+              >
+                <Database className="w-3.5 h-3.5 text-blue-400" />
+                <span>Open Database Management in Settings</span>
+              </button>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <label className="text-xs font-semibold text-slate-300">Session:</label>
+                <input
+                  type="text"
+                  value={backupSessionName}
+                  onChange={(e) => setBackupSessionName(e.target.value)}
+                  placeholder="2025-29"
+                  className="px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-100 font-mono"
+                />
+              </div>
+              <button
+                type="button"
+                disabled={downloadingBackup || !backupSessionName.trim()}
+                onClick={handleQuickBackupDownload}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>
+                  {downloadingBackup ? 'Generating JSON Backup...' : 'Download Session Snapshot (.json)'}
+                </span>
+              </button>
+            </div>
+
+            {backupFeedback && (
+              <p className="text-xs text-emerald-400 font-medium">{backupFeedback}</p>
+            )}
+          </div>
+
+          <NepCiaReportsPanel
+            mode="export-shortcuts"
+            departments={departments}
+            collegeName={collegeName}
+          />
+        </div>
       )}
     </div>
   );

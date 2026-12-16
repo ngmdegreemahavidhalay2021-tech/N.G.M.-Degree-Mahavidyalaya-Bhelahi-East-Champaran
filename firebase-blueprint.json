@@ -633,6 +633,230 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "label", "fullMarks"]
+    },
+    "MasterSubject": {
+      "title": "MasterSubject",
+      "description": "NEP Central Subject Master entry (MJC, MIC, MDC, AEC, SEC, VAC or custom type)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "subjectCode": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "subjectType": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "applicableSemesters": { "type": "array" },
+        "applicableSessions": { "type": "array" },
+        "credits": { "type": "number" },
+        "hasPractical": { "type": "boolean" },
+        "hasCia": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "subjectCode", "subjectName", "subjectType", "isActive"]
+    },
+    "NepEligibilityRule": {
+      "title": "NepEligibilityRule",
+      "description": "Major-wise NEP subject eligibility rule keyed strictly by (session, semester, majorSubjectCode, subjectType)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "session": { "type": "string" },
+        "semester": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "majorSubjectId": { "type": "string" },
+        "majorSubjectCode": { "type": "string" },
+        "majorSubjectName": { "type": "string" },
+        "subjectType": { "type": "string" },
+        "allowedSubjects": { "type": "array" },
+        "minSelect": { "type": "number" },
+        "maxSelect": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "session", "semester", "majorSubjectCode", "subjectType", "allowedSubjects", "minSelect", "maxSelect"]
+    },
+    "MajorIncharge": {
+      "title": "MajorIncharge",
+      "description": "Major-scoped faculty Incharge record with server-verified access token and permissions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "majorSubjectId": { "type": "string" },
+        "majorSubjectCode": { "type": "string" },
+        "majorSubjectName": { "type": "string" },
+        "session": { "type": "string" },
+        "semester": { "type": "string" },
+        "inchargeName": { "type": "string" },
+        "inchargeEmail": { "type": "string" },
+        "inchargePhone": { "type": "string" },
+        "accessToken": { "type": "string" },
+        "permissions": { "type": "object" },
+        "isActive": { "type": "boolean" },
+        "expiresAt": { "type": "string" },
+        "revokedAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "majorSubjectCode", "session", "semester", "inchargeName", "accessToken", "isActive"]
+    },
+    "NepStudentEnrollment": {
+      "title": "NepStudentEnrollment",
+      "description": "Canonical NEP student academic profile deterministically keyed by (session, semester, rollNumber)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "rollNumber": { "type": "string" },
+        "studentName": { "type": "string" },
+        "fatherName": { "type": "string" },
+        "section": { "type": "string" },
+        "session": { "type": "string" },
+        "semester": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "majorSubjectId": { "type": "string" },
+        "majorSubjectCode": { "type": "string" },
+        "majorSubjectName": { "type": "string" },
+        "allocations": { "type": "object" },
+        "subjectUpdateStatus": { "type": "string", "enum": ["pending", "draft", "submitted", "verified"] },
+        "subjectUpdateSubmittedAt": { "type": "string" },
+        "subjectUpdateSubmittedBy": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "rollNumber", "studentName", "session", "semester", "majorSubjectCode", "subjectUpdateStatus"]
+    },
+    "NepSubjectUpdateForm": {
+      "title": "NepSubjectUpdateForm",
+      "description": "Major-scoped Subject Update form and tokenized public link",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "session": { "type": "string" },
+        "semester": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "majorSubjectId": { "type": "string" },
+        "majorSubjectCode": { "type": "string" },
+        "majorSubjectName": { "type": "string" },
+        "inchargeId": { "type": "string" },
+        "inchargeName": { "type": "string" },
+        "token": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "submitted", "locked", "unlocked"] },
+        "isActive": { "type": "boolean" },
+        "expiresAt": { "type": "string" },
+        "revokedAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "title", "session", "semester", "majorSubjectCode", "token", "status"]
+    },
+    "StudentSubjectSelection": {
+      "title": "StudentSubjectSelection",
+      "description": "Audit selection record per student per Subject Update submission",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "nepEnrollmentId": { "type": "string" },
+        "rollNumber": { "type": "string" },
+        "studentName": { "type": "string" },
+        "session": { "type": "string" },
+        "semester": { "type": "string" },
+        "majorSubjectCode": { "type": "string" },
+        "allocations": { "type": "object" },
+        "status": { "type": "string", "enum": ["pending", "draft", "submitted", "verified"] },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "nepEnrollmentId", "rollNumber", "session", "semester", "majorSubjectCode", "status"]
+    },
+    "CiaForm": {
+      "title": "CiaForm",
+      "description": "Isolated Continuous Internal Assessment (CIA) form strictly separated from Practical Examination forms",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "session": { "type": "string" },
+        "semester": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "majorSubjectId": { "type": "string" },
+        "majorSubjectCode": { "type": "string" },
+        "majorSubjectName": { "type": "string" },
+        "targetSubjectCode": { "type": "string" },
+        "targetSubjectName": { "type": "string" },
+        "targetSubjectType": { "type": "string" },
+        "maxMarks": { "type": "number" },
+        "minPassingMarks": { "type": "number" },
+        "allowDecimals": { "type": "boolean" },
+        "token": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "submitted", "locked", "unlocked"] },
+        "isActive": { "type": "boolean" },
+        "isLocked": { "type": "boolean" },
+        "expiresAt": { "type": "string" },
+        "revokedAt": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "title", "session", "semester", "majorSubjectCode", "maxMarks", "token", "status"]
+    },
+    "CiaMarkRecord": {
+      "title": "CiaMarkRecord",
+      "description": "Isolated CIA marks record gated per student subject by confirmed Subject Update status",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "ciaFormId": { "type": "string" },
+        "nepEnrollmentId": { "type": "string" },
+        "rollNumber": { "type": "string" },
+        "studentName": { "type": "string" },
+        "session": { "type": "string" },
+        "semester": { "type": "string" },
+        "majorSubjectCode": { "type": "string" },
+        "subjectCode": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "subjectType": { "type": "string" },
+        "marksObtained": { "type": "number" },
+        "maxMarks": { "type": "number" },
+        "minPassingMarks": { "type": "number" },
+        "isPresent": { "type": "boolean" },
+        "resultStatus": { "type": "string", "enum": ["PASS", "FAIL", "ABSENT", "PENDING"] },
+        "subjectMismatchWarning": { "type": "boolean" },
+        "subjectMismatchNote": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "ciaFormId", "nepEnrollmentId", "rollNumber", "subjectCode", "isPresent", "resultStatus"]
+    },
+    "AcademicSemester": {
+      "title": "AcademicSemester",
+      "description": "Dynamic semester master record used across Student Directory and NEP curriculum",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "semesterName": { "type": "string" },
+        "order": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "semesterName"]
+    },
+    "SubjectTypeConfig": {
+      "title": "SubjectTypeConfig",
+      "description": "Dynamic subject type definition (MJC, MIC, MDC, AEC, SEC, VAC, etc.)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "code": { "type": "string" },
+        "label": { "type": "string" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["id", "code", "label"]
     }
   },
   "firestore": {
@@ -759,6 +983,46 @@
     "/practicalMarksFmSettings/{configId}": {
       "schema": { "$ref": "#/entities/PracticalMarksFmConfig" },
       "description": "Admin-saved Full Marks (FM) configurations for Practical Marks File Generator"
+    },
+    "/masterSubjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/MasterSubject" },
+      "description": "NEP Central Subject Master subjects"
+    },
+    "/nepEligibilityRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/NepEligibilityRule" },
+      "description": "Major-wise NEP subject eligibility rules"
+    },
+    "/majorIncharges/{inchargeId}": {
+      "schema": { "$ref": "#/entities/MajorIncharge" },
+      "description": "Major-scoped faculty Incharges and access tokens"
+    },
+    "/nepStudentEnrollments/{enrollmentId}": {
+      "schema": { "$ref": "#/entities/NepStudentEnrollment" },
+      "description": "Canonical NEP student academic profiles"
+    },
+    "/nepSubjectUpdateForms/{formId}": {
+      "schema": { "$ref": "#/entities/NepSubjectUpdateForm" },
+      "description": "Major-wise Subject Update forms and tokens"
+    },
+    "/studentSubjectSelections/{selectionId}": {
+      "schema": { "$ref": "#/entities/StudentSubjectSelection" },
+      "description": "Student NEP subject selection records"
+    },
+    "/ciaForms/{formId}": {
+      "schema": { "$ref": "#/entities/CiaForm" },
+      "description": "Isolated CIA examination forms"
+    },
+    "/ciaMarks/{markId}": {
+      "schema": { "$ref": "#/entities/CiaMarkRecord" },
+      "description": "Isolated subject-update-gated CIA marks records"
+    },
+    "/academicSemesters/{semesterId}": {
+      "schema": { "$ref": "#/entities/AcademicSemester" },
+      "description": "Dynamic academic semesters master"
+    },
+    "/subjectTypes/{typeId}": {
+      "schema": { "$ref": "#/entities/SubjectTypeConfig" },
+      "description": "Dynamic subject category types master"
     }
   }
 }

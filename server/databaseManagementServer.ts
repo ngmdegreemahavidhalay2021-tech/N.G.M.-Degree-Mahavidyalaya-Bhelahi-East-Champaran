@@ -48,6 +48,14 @@ const COLLECTION_META: Array<{
   { name: 'departments', label: 'Departments', category: 'academic' },
   { name: 'subjects', label: 'Subjects Directory', category: 'academic' },
   { name: 'practicalSubjects', label: 'Practical Subjects Master', category: 'academic' },
+  { name: 'masterSubjects', label: 'NEP Central Subject Master', category: 'academic' },
+  { name: 'nepEligibilityRules', label: 'Major-wise NEP Eligibility Rules', category: 'academic' },
+  { name: 'majorIncharges', label: 'Major Incharges & Permissions', category: 'academic' },
+  { name: 'nepStudentEnrollments', label: 'NEP Student Academic Profiles', category: 'students' },
+  { name: 'nepSubjectUpdateForms', label: 'NEP Subject Update Forms', category: 'examination' },
+  { name: 'studentSubjectSelections', label: 'NEP Student Subject Selections', category: 'students' },
+  { name: 'ciaForms', label: 'CIA Marks Evaluation Forms', category: 'examination' },
+  { name: 'ciaMarks', label: 'CIA Marks Records', category: 'examination' },
   { name: 'activityLogs', label: 'System Activity Logs', category: 'logs' },
   { name: 'deletionAuditLogs', label: 'Deletion Audit Logs (Protected)', category: 'logs' },
   { name: 'admins', label: 'Administrator Accounts (Protected)', category: 'system' },
@@ -247,6 +255,12 @@ function discoverAllSessionNames(byCollection: Record<string, RawDocRecord[]>): 
     const s = normStr(d.data.academicYear);
     if (s) sessionSet.add(s);
   }
+  for (const col of ['nepEligibilityRules', 'majorIncharges', 'nepStudentEnrollments', 'nepSubjectUpdateForms', 'studentSubjectSelections', 'ciaForms', 'ciaMarks']) {
+    for (const d of byCollection[col] || []) {
+      const s = normStr(d.data.session);
+      if (s) sessionSet.add(s);
+    }
+  }
 
   return Array.from(sessionSet).sort((a, b) => a.localeCompare(b));
 }
@@ -268,6 +282,13 @@ interface ResolvedSessionData {
   practicalExamStudents: RawDocRecord[];
   exclusiveSubjects: RawDocRecord[];
   sessionActivityLogs: RawDocRecord[];
+  nepStudentEnrollments: RawDocRecord[];
+  nepEligibilityRules: RawDocRecord[];
+  majorIncharges: RawDocRecord[];
+  nepSubjectUpdateForms: RawDocRecord[];
+  studentSubjectSelections: RawDocRecord[];
+  ciaForms: RawDocRecord[];
+  ciaMarks: RawDocRecord[];
 }
 
 function resolveSessionDataFromSnapshot(
@@ -441,6 +462,14 @@ function resolveSessionDataFromSnapshot(
     return detailsMentionExactSession(d.data.details, target);
   });
 
+  const nepStudentEnrollments = (byCollection['nepStudentEnrollments'] || []).filter((d) => normStr(d.data.session) === target);
+  const nepEligibilityRules = (byCollection['nepEligibilityRules'] || []).filter((d) => normStr(d.data.session) === target);
+  const majorIncharges = (byCollection['majorIncharges'] || []).filter((d) => normStr(d.data.session) === target);
+  const nepSubjectUpdateForms = (byCollection['nepSubjectUpdateForms'] || []).filter((d) => normStr(d.data.session) === target);
+  const studentSubjectSelections = (byCollection['studentSubjectSelections'] || []).filter((d) => normStr(d.data.session) === target);
+  const ciaForms = (byCollection['ciaForms'] || []).filter((d) => normStr(d.data.session) === target);
+  const ciaMarks = (byCollection['ciaMarks'] || []).filter((d) => normStr(d.data.session) === target);
+
   return {
     session: target,
     students,
@@ -458,6 +487,13 @@ function resolveSessionDataFromSnapshot(
     practicalExamStudents,
     exclusiveSubjects,
     sessionActivityLogs,
+    nepStudentEnrollments,
+    nepEligibilityRules,
+    majorIncharges,
+    nepSubjectUpdateForms,
+    studentSubjectSelections,
+    ciaForms,
+    ciaMarks,
   };
 }
 
@@ -522,6 +558,13 @@ export async function getDatabaseUsageMetricsServer(): Promise<DatabaseUsageMetr
       ...resolved.practicalExams,
       ...resolved.practicalExamStudents,
       ...resolved.sessionActivityLogs,
+      ...resolved.nepStudentEnrollments,
+      ...resolved.nepEligibilityRules,
+      ...resolved.majorIncharges,
+      ...resolved.nepSubjectUpdateForms,
+      ...resolved.studentSubjectSelections,
+      ...resolved.ciaForms,
+      ...resolved.ciaMarks,
     ].reduce((sum, d) => sum + d.estimatedFirestoreBytes, 0);
 
     return {
@@ -568,7 +611,7 @@ export async function getDatabaseUsageMetricsServer(): Promise<DatabaseUsageMetr
     sessionSummaries,
     telemetryHonesty: {
       estimationMethod:
-        'Live document payload & Firestore record overhead calculation across all 18 ERP collections (32 B record header + path bytes + UTF-8 field values).',
+        `Live document payload & Firestore record overhead calculation across all ${COLLECTION_META.length} ERP collections (32 B record header + path bytes + UTF-8 field values).`,
       cloudMonitoringStatus: 'unavailable_starter_iam',
       cloudMonitoringMessage:
         'GCP Cloud Monitoring / Billing byte metrics are unavailable in this runtime (Firebase Admin SDK on Starter Tier returns PERMISSION_DENIED). Figures above are computed live from actual Firestore documents.',
@@ -853,6 +896,13 @@ export async function exportSessionBackupServer(
       memoSheetConfigs: resolved.memoSheetConfigs.length,
       practicalExams: resolved.practicalExams.length,
       activityLogs: resolved.sessionActivityLogs.length,
+      nepStudentEnrollments: resolved.nepStudentEnrollments.length,
+      nepEligibilityRules: resolved.nepEligibilityRules.length,
+      majorIncharges: resolved.majorIncharges.length,
+      nepSubjectUpdateForms: resolved.nepSubjectUpdateForms.length,
+      studentSubjectSelections: resolved.studentSubjectSelections.length,
+      ciaForms: resolved.ciaForms.length,
+      ciaMarks: resolved.ciaMarks.length,
     },
     data: {
       students: resolved.students.map(exportDoc),
@@ -866,6 +916,13 @@ export async function exportSessionBackupServer(
       practicalExams: resolved.practicalExams.map(exportDoc),
       practicalExamStudents: resolved.practicalExamStudents.map(exportDoc),
       activityLogs: resolved.sessionActivityLogs.map(exportDoc),
+      nepStudentEnrollments: resolved.nepStudentEnrollments.map(exportDoc),
+      nepEligibilityRules: resolved.nepEligibilityRules.map(exportDoc),
+      majorIncharges: resolved.majorIncharges.map(exportDoc),
+      nepSubjectUpdateForms: resolved.nepSubjectUpdateForms.map(exportDoc),
+      studentSubjectSelections: resolved.studentSubjectSelections.map(exportDoc),
+      ciaForms: resolved.ciaForms.map(exportDoc),
+      ciaMarks: resolved.ciaMarks.map(exportDoc),
     },
   };
 

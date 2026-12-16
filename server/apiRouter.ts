@@ -16,6 +16,10 @@ import {
   updateAdminProfileServer,
   updateAdminUsernameServer,
   unlockPracticalFormMarksServer,
+  saveRecoveryCodeServer,
+  getRecoveryCodeServer,
+  incrementRecoveryFailedAttemptServer,
+  clearRecoveryCodeServer,
 } from './firestoreServer.ts';
 import {
   getDatabaseUsageMetricsServer,
@@ -30,6 +34,31 @@ import {
   updatePracticalMarksFmConfigServer,
   deletePracticalMarksFmConfigServer,
 } from './practicalMarksFmServer.ts';
+import {
+  listMasterSubjectsServer,
+  upsertMasterSubjectServer,
+  deleteMasterSubjectServer,
+  listNepEligibilityRulesServer,
+  upsertNepEligibilityRuleServer,
+  deleteNepEligibilityRuleServer,
+  listMajorInchargesServer,
+  upsertMajorInchargeServer,
+  listNepStudentEnrollmentsServer,
+  upsertNepStudentEnrollmentsBatchServer,
+  listSubjectUpdateFormsServer,
+  createOrUpdateSubjectUpdateFormServer,
+  getSubjectUpdatePortalPayloadByTokenServer,
+  saveSubjectUpdateSelectionsServer,
+  unlockSubjectUpdateFormServer,
+  listCiaFormsServer,
+  createOrUpdateCiaFormServer,
+  getCiaPortalPayloadByTokenServer,
+  getCiaFormDetailsForAdminServer,
+  saveCiaMarksServer,
+  unlockCiaFormServer,
+  listAllCiaMarksForReportsServer,
+  getNepAndCiaSummaryServer,
+} from './nepAndCiaServer.ts';
 
 export const apiRouter = express.Router();
 
@@ -68,8 +97,7 @@ function logAudit(action: string, performedBy: string, details: string) {
   return logEntry;
 }
 
-// In-memory store for short-lived recovery codes
-const recoveryCodesStore = new Map<string, { code: string; expires: number }>();
+// Password recovery codes are persisted hashed in Firestore via firestoreServer.ts
 
 /**
  * GET /api/bootstrap/status
@@ -258,6 +286,7 @@ apiRouter.post(['/bootstrap/complete-setup', '/api/bootstrap/complete-setup'], a
       email: admin.email,
       role: 'admin',
       fullName: admin.fullName,
+      tokenVersion: admin.tokenVersion ?? 1,
     });
 
     return res.json({
@@ -354,6 +383,7 @@ async function handleLogin(req: Request, res: Response): Promise<any> {
           email: admin.email,
           role: 'admin',
           fullName: admin.fullName || admin.username,
+          tokenVersion: admin.tokenVersion ?? 1,
         });
 
         logAudit('ADMIN_LOGIN_SUCCESS', admin.username, 'Administrator logged in successfully.');
@@ -405,14 +435,22 @@ apiRouter.post(['/auth/verify-session', '/api/auth/verify-session'], async (req:
     const status = await getBootstrapStatusServer();
     const admin = (await getAdminByIdServer(payload.uid)) || (await getAdminByLoginServer(payload.username || payload.uid));
 
+    if (!admin || admin.role !== 'admin') {
+      return res.status(401).json({ valid: false, message: 'Administrator account no longer exists or is inactive.' });
+    }
+
+    if (isTokenInvalidatedByPasswordChange(payload, admin)) {
+      return res.status(401).json({ valid: false, message: 'Session invalidated after password change. Please log in again.' });
+    }
+
     return res.json({
       valid: true,
       admin: {
-        uid: admin ? admin.uid : payload.uid,
-        username: admin ? admin.username : payload.username,
-        email: admin ? admin.email : payload.email,
+        uid: admin.uid,
+        username: admin.username,
+        email: admin.email,
         role: 'admin',
-        fullName: admin ? admin.fullName : payload.fullName || payload.username,
+        fullName: admin.fullName || admin.username,
         institutionName: status.institutionName,
       },
     });
@@ -459,12 +497,14 @@ apiRouter.post(['/auth/request-recovery', '/api/auth/request-recovery'], async (
       });
     }
 
-    // Generate 6-digit secure numeric verification code
-    const recoveryCode = String(Math.floor(100000 + Math.random() * 900000));
-    recoveryCodesStore.set(admin.uid, {
-      code: recoveryCode,
-      expires: Date.now() + 15 * 60 * 1000, // 15 mins expiry
-    });
+    // Generate 6-digit secure numeric verification code & persist SHA-256 hash in Firestore
+    const recoveryCode = String(crypto.randomInt(100000, 999999));
+    const codeHash = crypto.createHash('sha256').update(`${admin.uid}:${recoveryCode}`).digest('hex');
+    await saveRecoveryCodeServer(admin.uid, codeHash, Date.now() + 15 * 60 * 1000);
+
+    if (process.env.NODE_ENV !== 'production') {
+      console.log(`[DEV RECOVERY DISPATCH] Admin ${admin.username} (${recoveryEmail}) verification code generated.`);
+    }
 
     logAudit(
       'ADMIN_RECOVERY_REQUESTED',
@@ -474,8 +514,7 @@ apiRouter.post(['/auth/request-recovery', '/api/auth/request-recovery'], async (
 
     return res.json({
       success: true,
-      message: `A secure 6-digit verification code has been dispatched to ${recoveryEmail}.`,
-      recoveryCodeHint: recoveryCode, // Provided for testing and offline deployment verification
+      message: `A secure 6-digit verification code has been generated for ${recoveryEmail}. Contact your system administrator or email dispatch logs to retrieve the code.`,
     });
   } catch (err: any) {
     console.error('Recovery request error:', err);
@@ -485,7 +524,7 @@ apiRouter.post(['/auth/request-recovery', '/api/auth/request-recovery'], async (
 
 /**
  * POST /api/auth/reset-password
- * Verifies recovery code and updates admin password in Firestore.
+ * Verifies recovery code against Firestore hash and updates admin password in Firestore.
  */
 apiRouter.post(['/auth/reset-password', '/api/auth/reset-password'], async (req: Request, res: Response): Promise<any> => {
   try {
@@ -502,13 +541,30 @@ apiRouter.post(['/auth/reset-password', '/api/auth/reset-password'], async (req:
       return res.status(404).json({ error: 'Administrator record not found.' });
     }
 
-    const storedCode = recoveryCodesStore.get(admin.uid);
-    if (!storedCode || Date.now() > storedCode.expires) {
-      return res.status(400).json({ error: 'Verification code has expired. Please request a new recovery code.' });
+    const storedCode = await getRecoveryCodeServer(admin.uid);
+    if (!storedCode || storedCode.used || !storedCode.codeHash || Date.now() > storedCode.expiresAtMs || storedCode.failedAttempts >= 5) {
+      return res.status(400).json({ error: 'Verification code has expired or is invalid. Please request a new recovery code.' });
     }
 
-    if (String(recoveryCode).trim() !== storedCode.code) {
-      return res.status(401).json({ error: 'Invalid verification code. Please check and try again.' });
+    const submittedHash = crypto
+      .createHash('sha256')
+      .update(`${admin.uid}:${String(recoveryCode || '').trim()}`)
+      .digest('hex');
+
+    if (
+      submittedHash.length !== storedCode.codeHash.length ||
+      !crypto.timingSafeEqual(Buffer.from(submittedHash), Buffer.from(storedCode.codeHash))
+    ) {
+      const attempts = await incrementRecoveryFailedAttemptServer(admin.uid, 5);
+      if (attempts >= 5) {
+        logAudit('ADMIN_RECOVERY_LOCKED', admin.username, 'Recovery verification code locked after 5 failed attempts.');
+        return res.status(429).json({
+          error: 'Too many invalid verification attempts. Please request a new recovery code.',
+        });
+      }
+      return res.status(401).json({
+        error: `Invalid verification code. ${5 - attempts} attempt(s) remaining before code expiration.`,
+      });
     }
 
     if (newPassword !== confirmPassword) {
@@ -520,10 +576,10 @@ apiRouter.post(['/auth/reset-password', '/api/auth/reset-password'], async (req:
       return res.status(400).json({ error: strengthCheck.message });
     }
 
-    // Update password in Firestore
+    // Update password in Firestore and invalidate recovery code
     const newHash = hashPassword(newPassword);
     await updateAdminPasswordServer(admin.uid, newHash);
-    recoveryCodesStore.delete(admin.uid);
+    await clearRecoveryCodeServer(admin.uid);
 
     logAudit('ADMIN_PASSWORD_RESET', admin.username, 'Administrator password successfully recovered and updated in Firestore.');
 
@@ -536,6 +592,29 @@ apiRouter.post(['/auth/reset-password', '/api/auth/reset-password'], async (req:
     return res.status(500).json({ error: 'Password reset failed', message: err.message });
   }
 });
+
+function isTokenInvalidatedByPasswordChange(
+  payload: any,
+  admin: { passwordUpdatedAt?: string; tokenVersion?: number } | null
+): boolean {
+  if (!admin) return true;
+  if (typeof admin.tokenVersion === 'number') {
+    if (payload?.tokenVersion !== admin.tokenVersion) {
+      return true;
+    }
+  }
+  if (admin.passwordUpdatedAt) {
+    const pwUpdatedMs = Date.parse(admin.passwordUpdatedAt);
+    if (!Number.isNaN(pwUpdatedMs)) {
+      if (typeof payload?.iatMs === 'number') {
+        if (payload.iatMs < pwUpdatedMs) return true;
+      } else if (!payload?.iat || payload.iat * 1000 < pwUpdatedMs) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 /**
  * Helper: extract verified admin session payload from request
@@ -555,15 +634,8 @@ function extractAdminSession(req: Request) {
  */
 apiRouter.get(['/admin/profile', '/api/admin/profile'], async (req: Request, res: Response): Promise<any> => {
   try {
-    const session = extractAdminSession(req);
-    if (!session) {
-      return res.status(401).json({ error: 'Unauthorized', message: 'Valid administrator session is required.' });
-    }
-
-    const admin = await getAdminByIdServer(session.uid) || await getAdminByLoginServer(session.username);
-    if (!admin) {
-      return res.status(404).json({ error: 'Admin record not found' });
-    }
+    const admin = await requireVerifiedAdmin(req, res);
+    if (!admin) return;
 
     return res.json({
       success: true,
@@ -593,10 +665,8 @@ apiRouter.get(['/admin/profile', '/api/admin/profile'], async (req: Request, res
  */
 apiRouter.put(['/admin/profile', '/api/admin/profile'], async (req: Request, res: Response): Promise<any> => {
   try {
-    const session = extractAdminSession(req);
-    if (!session) {
-      return res.status(401).json({ error: 'Unauthorized', message: 'Valid administrator session is required.' });
-    }
+    const admin = await requireVerifiedAdmin(req, res);
+    if (!admin) return;
 
     const { fullName, email, phone, designation, photoUrl, institutionName } = req.body || {};
 
@@ -604,7 +674,7 @@ apiRouter.put(['/admin/profile', '/api/admin/profile'], async (req: Request, res
       return res.status(400).json({ error: 'Invalid email format' });
     }
 
-    const updated = await updateAdminProfileServer(session.uid, {
+    const updated = await updateAdminProfileServer(admin.uid, {
       fullName,
       email,
       phone,
@@ -613,7 +683,7 @@ apiRouter.put(['/admin/profile', '/api/admin/profile'], async (req: Request, res
       institutionName,
     });
 
-    logAudit('ADMIN_PROFILE_UPDATED', session.username, `Admin profile details updated by ${session.username}.`);
+    logAudit('ADMIN_PROFILE_UPDATED', admin.username, `Admin profile details updated by ${admin.username}.`);
 
     return res.json({
       success: true,
@@ -643,10 +713,8 @@ apiRouter.put(['/admin/profile', '/api/admin/profile'], async (req: Request, res
  */
 apiRouter.post(['/admin/change-username', '/api/admin/change-username'], async (req: Request, res: Response): Promise<any> => {
   try {
-    const session = extractAdminSession(req);
-    if (!session) {
-      return res.status(401).json({ error: 'Unauthorized', message: 'Valid administrator session is required.' });
-    }
+    const admin = await requireVerifiedAdmin(req, res);
+    if (!admin) return;
 
     const { newUsername } = req.body || {};
     if (!newUsername || typeof newUsername !== 'string') {
@@ -666,7 +734,7 @@ apiRouter.post(['/admin/change-username', '/api/admin/change-username'], async (
       return res.status(400).json({ error: 'User ID "ADMIN" is reserved.' });
     }
 
-    const updated = await updateAdminUsernameServer(session.uid, clean);
+    const updated = await updateAdminUsernameServer(admin.uid, clean);
 
     const newToken = createSessionToken({
       uid: updated.uid,
@@ -674,9 +742,10 @@ apiRouter.post(['/admin/change-username', '/api/admin/change-username'], async (
       email: updated.email,
       role: 'admin',
       fullName: updated.fullName || updated.username,
+      tokenVersion: updated.tokenVersion ?? admin.tokenVersion ?? 1,
     });
 
-    logAudit('ADMIN_USERNAME_UPDATED', clean, `Administrator User ID changed from "${session.username}" to "${clean}".`);
+    logAudit('ADMIN_USERNAME_UPDATED', clean, `Administrator User ID changed from "${admin.username}" to "${clean}".`);
 
     return res.json({
       success: true,
@@ -707,10 +776,8 @@ apiRouter.post(['/admin/change-username', '/api/admin/change-username'], async (
  */
 apiRouter.post(['/admin/change-password', '/api/admin/change-password'], async (req: Request, res: Response): Promise<any> => {
   try {
-    const session = extractAdminSession(req);
-    if (!session) {
-      return res.status(401).json({ error: 'Unauthorized', message: 'Valid administrator session is required.' });
-    }
+    const admin = await requireVerifiedAdmin(req, res);
+    if (!admin) return;
 
     const { currentPassword, newPassword, confirmPassword } = req.body || {};
 
@@ -720,11 +787,6 @@ apiRouter.post(['/admin/change-password', '/api/admin/change-password'], async (
 
     if (newPassword !== confirmPassword) {
       return res.status(400).json({ error: 'New password and confirm password do not match.' });
-    }
-
-    const admin = await getAdminByIdServer(session.uid) || await getAdminByLoginServer(session.username);
-    if (!admin) {
-      return res.status(404).json({ error: 'Admin record not found.' });
     }
 
     const isValidCurrent = verifyPassword(currentPassword, admin.passwordHash);
@@ -738,13 +800,23 @@ apiRouter.post(['/admin/change-password', '/api/admin/change-password'], async (
     }
 
     const newHash = hashPassword(newPassword);
-    await updateAdminPasswordServer(admin.uid, newHash);
+    const { tokenVersion } = await updateAdminPasswordServer(admin.uid, newHash);
 
-    logAudit('ADMIN_PASSWORD_CHANGED', session.username, `Administrator password changed successfully by ${session.username}.`);
+    const newToken = createSessionToken({
+      uid: admin.uid,
+      username: admin.username,
+      email: admin.email,
+      role: 'admin',
+      fullName: admin.fullName || admin.username,
+      tokenVersion,
+    });
+
+    logAudit('ADMIN_PASSWORD_CHANGED', admin.username, `Administrator password changed successfully by ${admin.username}.`);
 
     return res.json({
       success: true,
       message: 'Password changed successfully.',
+      newToken,
     });
   } catch (err: any) {
     console.error('Change password error:', err);
@@ -845,23 +917,8 @@ apiRouter.post(
   ['/admin/forms/:formId/unlock-marks', '/api/admin/forms/:formId/unlock-marks'],
   async (req: Request, res: Response): Promise<any> => {
     try {
-      const session = extractAdminSession(req);
-      if (!session) {
-        return res.status(401).json({
-          error: 'Unauthorized',
-          message: 'Valid administrator authentication is required to unlock marks.',
-        });
-      }
-
-      const admin =
-        (await getAdminByIdServer(session.uid)) ||
-        (await getAdminByLoginServer(session.username));
-      if (!admin || admin.role !== 'admin') {
-        return res.status(403).json({
-          error: 'Forbidden',
-          message: 'Only authorized Administrator accounts can unlock submitted marks.',
-        });
-      }
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
 
       const { formId } = req.params;
       if (!formId || typeof formId !== 'string') {
@@ -937,6 +994,14 @@ async function requireVerifiedAdmin(req: Request, res: Response) {
     res.status(403).json({
       error: 'Forbidden',
       message: 'Access restricted strictly to Permanent Administrator accounts.',
+    });
+    return null;
+  }
+
+  if (isTokenInvalidatedByPasswordChange(session, admin)) {
+    res.status(401).json({
+      error: 'Session invalidated',
+      message: 'Session invalidated after password change. Please log in again.',
     });
     return null;
   }
@@ -1182,6 +1247,400 @@ apiRouter.delete(
       const msg = err?.message || 'Failed to delete Full Marks preference';
       const statusCode = msg.includes('not found') ? 404 : 500;
       return res.status(statusCode).json({ error: msg, message: msg });
+    }
+  }
+);
+
+// ==================== NEP SUBJECT MASTER, MAJOR CONFIG, INCHARGES, SUBJECT UPDATE & SEPARATE CIA ====================
+
+apiRouter.get(
+  ['/admin/nep/summary', '/api/admin/nep/summary'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const summary = await getNepAndCiaSummaryServer();
+      return res.json({ success: true, summary });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to load NEP summary' });
+    }
+  }
+);
+
+apiRouter.get(
+  ['/admin/nep/master-subjects', '/api/admin/nep/master-subjects'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const subjects = await listMasterSubjectsServer();
+      return res.json({ success: true, subjects });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to load master subjects' });
+    }
+  }
+);
+
+apiRouter.post(
+  ['/admin/nep/master-subjects', '/api/admin/nep/master-subjects'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const subject = await upsertMasterSubjectServer(req.body || {}, admin.username);
+      return res.json({ success: true, subject });
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save master subject';
+      return res.status(msg.includes('Duplicate') || msg.includes('required') ? 400 : 500).json({ error: msg, message: msg });
+    }
+  }
+);
+
+apiRouter.delete(
+  ['/admin/nep/master-subjects/:id', '/api/admin/nep/master-subjects/:id'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      await deleteMasterSubjectServer(String(req.params.id || ''), admin.username);
+      return res.json({ success: true });
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to delete master subject';
+      return res.status(msg.includes('Cannot permanently delete') ? 409 : msg.includes('not found') ? 404 : 500).json({ error: msg, message: msg });
+    }
+  }
+);
+
+apiRouter.get(
+  ['/admin/nep/eligibility-rules', '/api/admin/nep/eligibility-rules'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const rules = await listNepEligibilityRulesServer();
+      return res.json({ success: true, rules });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to load eligibility rules' });
+    }
+  }
+);
+
+apiRouter.post(
+  ['/admin/nep/eligibility-rules', '/api/admin/nep/eligibility-rules'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const rule = await upsertNepEligibilityRuleServer(req.body || {}, admin.username);
+      return res.json({ success: true, rule });
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save eligibility rule';
+      return res.status(400).json({ error: msg, message: msg });
+    }
+  }
+);
+
+apiRouter.delete(
+  ['/admin/nep/eligibility-rules/:id', '/api/admin/nep/eligibility-rules/:id'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      await deleteNepEligibilityRuleServer(String(req.params.id || ''), admin.username);
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to delete eligibility rule' });
+    }
+  }
+);
+
+apiRouter.get(
+  ['/admin/nep/major-incharges', '/api/admin/nep/major-incharges'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const incharges = await listMajorInchargesServer();
+      return res.json({ success: true, incharges });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to load Major Incharges' });
+    }
+  }
+);
+
+apiRouter.post(
+  ['/admin/nep/major-incharges', '/api/admin/nep/major-incharges'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const incharge = await upsertMajorInchargeServer(req.body || {}, admin.username);
+      return res.json({ success: true, incharge });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to save Major Incharge' });
+    }
+  }
+);
+
+apiRouter.get(
+  ['/admin/nep/enrollments', '/api/admin/nep/enrollments'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const enrollments = await listNepStudentEnrollmentsServer({
+        session: typeof req.query.session === 'string' ? req.query.session : undefined,
+        semester: typeof req.query.semester === 'string' ? req.query.semester : undefined,
+        departmentId: typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined,
+        majorSubjectCode: typeof req.query.majorSubjectCode === 'string' ? req.query.majorSubjectCode : undefined,
+      });
+      return res.json({ success: true, enrollments });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to load NEP student enrollments' });
+    }
+  }
+);
+
+apiRouter.post(
+  ['/admin/nep/enrollments/sync', '/api/admin/nep/enrollments/sync'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const items = Array.isArray(req.body?.items) ? req.body.items : [];
+      const result = await upsertNepStudentEnrollmentsBatchServer(items, admin.username);
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to sync NEP enrollments' });
+    }
+  }
+);
+
+// --- Admin Subject Update Forms ---
+apiRouter.get(
+  ['/admin/nep/subject-update-forms', '/api/admin/nep/subject-update-forms'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const forms = await listSubjectUpdateFormsServer();
+      return res.json({ success: true, forms });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to load Subject Update forms' });
+    }
+  }
+);
+
+apiRouter.post(
+  ['/admin/nep/subject-update-forms', '/api/admin/nep/subject-update-forms'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const form = await createOrUpdateSubjectUpdateFormServer(req.body || {}, admin.username);
+      return res.json({ success: true, form });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to save Subject Update form' });
+    }
+  }
+);
+
+apiRouter.post(
+  ['/admin/nep/subject-update-forms/:formId/save', '/api/admin/nep/subject-update-forms/:formId/save'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const result = await saveSubjectUpdateSelectionsServer({
+        formId: String(req.params.formId || ''),
+        adminUsername: admin.username,
+        actionMode: req.body?.actionMode || 'draft',
+        entries: Array.isArray(req.body?.entries) ? req.body.entries : [],
+      });
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to save Subject Update selections' });
+    }
+  }
+);
+
+apiRouter.post(
+  ['/admin/nep/subject-update-forms/:formId/unlock', '/api/admin/nep/subject-update-forms/:formId/unlock'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      await unlockSubjectUpdateFormServer(
+        String(req.params.formId || ''),
+        admin.username,
+        Array.isArray(req.body?.rollNumbers) ? req.body.rollNumbers : undefined
+      );
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to unlock Subject Update form' });
+    }
+  }
+);
+
+// --- Admin CIA Forms & Marks ---
+apiRouter.get(
+  ['/admin/cia/forms', '/api/admin/cia/forms'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const forms = await listCiaFormsServer();
+      return res.json({ success: true, forms });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to load CIA forms' });
+    }
+  }
+);
+
+apiRouter.post(
+  ['/admin/cia/forms', '/api/admin/cia/forms'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const form = await createOrUpdateCiaFormServer(req.body || {}, admin.username);
+      return res.json({ success: true, form });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to save CIA form' });
+    }
+  }
+);
+
+apiRouter.get(
+  ['/admin/cia/forms/:formId/details', '/api/admin/cia/forms/:formId/details'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const data = await getCiaFormDetailsForAdminServer(String(req.params.formId || ''));
+      return res.json({ success: true, ...data });
+    } catch (err: any) {
+      return res.status(404).json({ error: err?.message || 'Failed to load CIA form details' });
+    }
+  }
+);
+
+apiRouter.post(
+  ['/admin/cia/forms/:formId/marks', '/api/admin/cia/forms/:formId/marks'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const result = await saveCiaMarksServer({
+        formId: String(req.params.formId || ''),
+        adminUsername: admin.username,
+        finalSubmit: Boolean(req.body?.finalSubmit),
+        entries: Array.isArray(req.body?.entries) ? req.body.entries : [],
+      });
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to save CIA marks' });
+    }
+  }
+);
+
+apiRouter.post(
+  ['/admin/cia/forms/:formId/unlock', '/api/admin/cia/forms/:formId/unlock'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const form = await unlockCiaFormServer(
+        String(req.params.formId || ''),
+        admin.username,
+        typeof req.body?.reason === 'string' ? req.body.reason : undefined
+      );
+      return res.json({ success: true, form });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to unlock CIA form' });
+    }
+  }
+);
+
+apiRouter.get(
+  ['/admin/cia/marks/report', '/api/admin/cia/marks/report'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const marks = await listAllCiaMarksForReportsServer({
+        session: typeof req.query.session === 'string' ? req.query.session : undefined,
+        semester: typeof req.query.semester === 'string' ? req.query.semester : undefined,
+        departmentId: typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined,
+        majorSubjectCode: typeof req.query.majorSubjectCode === 'string' ? req.query.majorSubjectCode : undefined,
+        subjectType: typeof req.query.subjectType === 'string' ? req.query.subjectType : undefined,
+        subjectCode: typeof req.query.subjectCode === 'string' ? req.query.subjectCode : undefined,
+      });
+      return res.json({ success: true, marks });
+    } catch (err: any) {
+      return res.status(500).json({ error: err?.message || 'Failed to load CIA marks report' });
+    }
+  }
+);
+
+// --- Public/Incharge Scoped Token Endpoints (Server-Validated Scope, Expiry, Revocation & Subject Gating) ---
+
+apiRouter.get(
+  ['/incharge/subject-update/:token', '/api/incharge/subject-update/:token'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const data = await getSubjectUpdatePortalPayloadByTokenServer(String(req.params.token || ''));
+      return res.json({ success: true, ...data });
+    } catch (err: any) {
+      const msg = err?.message || 'Invalid Subject Update token';
+      return res.status(msg.includes('revoked') || msg.includes('Permission') || msg.includes('mismatch') ? 403 : 404).json({ error: msg, message: msg });
+    }
+  }
+);
+
+apiRouter.post(
+  ['/incharge/subject-update/:token/save', '/api/incharge/subject-update/:token/save'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const result = await saveSubjectUpdateSelectionsServer({
+        token: String(req.params.token || ''),
+        actionMode: req.body?.actionMode === 'submit' ? 'submit' : req.body?.actionMode === 'verify' ? 'verify' : 'draft',
+        entries: Array.isArray(req.body?.entries) ? req.body.entries : [],
+      });
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save Subject Update selections';
+      return res.status(msg.includes('locked') || msg.includes('revoked') || msg.includes('Permission') ? 403 : 400).json({ error: msg, message: msg });
+    }
+  }
+);
+
+apiRouter.get(
+  ['/incharge/cia/:token', '/api/incharge/cia/:token'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const data = await getCiaPortalPayloadByTokenServer(String(req.params.token || ''));
+      return res.json({ success: true, ...data });
+    } catch (err: any) {
+      const msg = err?.message || 'Invalid CIA Marks token';
+      return res.status(msg.includes('revoked') || msg.includes('Permission') || msg.includes('mismatch') ? 403 : 404).json({ error: msg, message: msg });
+    }
+  }
+);
+
+apiRouter.post(
+  ['/incharge/cia/:token/marks', '/api/incharge/cia/:token/marks'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const result = await saveCiaMarksServer({
+        token: String(req.params.token || ''),
+        finalSubmit: Boolean(req.body?.finalSubmit),
+        entries: Array.isArray(req.body?.entries) ? req.body.entries : [],
+      });
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to save CIA marks';
+      return res.status(msg.includes('locked') || msg.includes('revoked') || msg.includes('Permission') ? 403 : 400).json({ error: msg, message: msg });
     }
   }
 );

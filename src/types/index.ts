@@ -11,11 +11,14 @@ export const ALL_SEMESTERS = [
   'Semester 7',
   'Semester 8',
 ] as const;
-export const SUBJECT_TYPES = ['MJC', 'MIC', 'MDC'] as const;
+export const SUBJECT_TYPES = ['MJC', 'MIC', 'MDC', 'AEC', 'SEC', 'VAC'] as const;
 export const DEFAULT_SUBJECT_TYPES: ReadonlyArray<{ code: string; name: string }> = [
   { code: 'MJC', name: 'Major Course' },
   { code: 'MIC', name: 'Minor Course' },
   { code: 'MDC', name: 'Multidisciplinary Course' },
+  { code: 'AEC', name: 'Ability Enhancement Course' },
+  { code: 'SEC', name: 'Skill Enhancement Course' },
+  { code: 'VAC', name: 'Value Added Course' },
 ];
 export type SubjectType = string;
 
@@ -590,5 +593,267 @@ export interface DeletionAuditLogEntry {
   details: string;
   timestamp: string;
 }
+
+// ==================== NEP CENTRAL SUBJECT MASTER, MAJOR CONFIG, INCHARGES & CIA ====================
+
+export interface MasterSubject {
+  id: string;
+  subjectCode: string;
+  subjectName: string;
+  subjectType: SubjectType; // MJC, MIC, MDC, AEC, SEC, VAC or custom dynamic code
+  departmentId: string;
+  departmentName: string;
+  applicableSessions: string[];
+  applicableSemesters: string[];
+  isActive: boolean;
+  isMajorEligible?: boolean;
+  hasPractical?: boolean;
+  hasCia?: boolean;
+  credits?: number;
+  maxMarks?: number;
+  ciaMaxMarks?: number;
+  practicalMaxMarks?: number;
+  description?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface AllowedSubjectSummary {
+  subjectId: string;
+  subjectCode: string;
+  subjectName: string;
+  subjectType?: string;
+  departmentId?: string;
+  departmentName?: string;
+}
+
+export interface NepEligibilityRule {
+  id: string; // rule_${session}_${sem}_${majorCode}_${subjectType}
+  session: string;
+  semester: string;
+  departmentId: string;
+  departmentName?: string;
+  majorSubjectId: string;
+  majorSubjectCode: string;
+  majorSubjectName: string;
+  subjectType: SubjectType; // MIC, MDC, AEC, SEC, VAC or custom
+  allowedSubjectIds: string[];
+  allowedSubjects: AllowedSubjectSummary[];
+  minSelect: number;
+  maxSelect: number;
+  isActive: boolean;
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
+  createdBy?: string;
+}
+
+export interface MajorInchargePermissions {
+  subjectUpdate: boolean;
+  ciaMarks: boolean;
+  viewReports?: boolean;
+}
+
+export interface MajorIncharge {
+  id: string;
+  inchargeName: string;
+  inchargeEmail?: string;
+  inchargePhone?: string;
+  userId?: string;
+  departmentId: string;
+  departmentName: string;
+  majorSubjectId: string;
+  majorSubjectCode: string;
+  majorSubjectName: string;
+  session: string;
+  semester: string;
+  permissions: MajorInchargePermissions;
+  accessToken: string;
+  tokenExpiresAt?: string;
+  isActive: boolean;
+  isRevoked: boolean;
+  createdAt: string;
+  updatedAt?: string;
+  createdBy?: string;
+}
+
+export interface NepSubjectSelectionItem {
+  subjectType: SubjectType;
+  subjectId: string;
+  subjectCode: string;
+  subjectName: string;
+  isLocked?: boolean;
+}
+
+export type SubjectUpdateWorkflowStatus = 'pending' | 'draft' | 'submitted' | 'verified';
+
+export interface NepStudentEnrollment {
+  id: string; // nep_${cleanSession}_${cleanSem}_${cleanRoll}
+  rollNumber: string;
+  studentName: string;
+  fatherName?: string;
+  section?: string;
+  session: string;
+  semester: string;
+  departmentId: string;
+  departmentName: string;
+  majorSubjectId: string;
+  majorSubjectCode: string;
+  majorSubjectName: string;
+  selectedSubjects: Record<string, NepSubjectSelectionItem[]>;
+  subjectUpdateStatus: SubjectUpdateWorkflowStatus;
+  inchargeAssignmentId?: string;
+  inchargeName?: string;
+  lastSubjectUpdateAt?: string;
+  lastSubjectUpdateBy?: string;
+  subjectSelectionsLocked?: boolean;
+  ciaMismatchAlert?: boolean;
+  ciaMismatchDetails?: string;
+  sourceStudentId?: string;
+  sourcePaperStudentId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NepSubjectUpdateForm {
+  id: string;
+  title: string;
+  session: string;
+  semester: string;
+  departmentId: string;
+  departmentName: string;
+  majorSubjectId: string;
+  majorSubjectCode: string;
+  majorSubjectName: string;
+  inchargeId?: string;
+  inchargeName: string;
+  inchargeEmail?: string;
+  accessToken: string;
+  tokenExpiresAt?: string;
+  isActive: boolean;
+  isRevoked: boolean;
+  status: 'draft' | 'published' | 'submitted' | 'closed';
+  totalStudents: number;
+  draftCount: number;
+  submittedCount: number;
+  verifiedCount: number;
+  instructions?: string;
+  submittedAt?: string;
+  submittedBy?: string;
+  unlockedAt?: string;
+  unlockedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudentSubjectSelection {
+  id: string; // sel_${cleanSession}_${cleanSem}_${cleanRoll}
+  subjectUpdateFormId?: string;
+  nepEnrollmentId: string;
+  rollNumber: string;
+  studentName: string;
+  fatherName?: string;
+  section?: string;
+  session: string;
+  semester: string;
+  departmentId: string;
+  majorSubjectId: string;
+  majorSubjectCode: string;
+  majorSubjectName: string;
+  allocations: Record<string, NepSubjectSelectionItem[]>;
+  status: 'draft' | 'submitted' | 'verified';
+  mismatchFlagged?: boolean;
+  mismatchDetails?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface CiaUnlockHistoryEntry {
+  unlockedBy: string;
+  unlockedAt: string;
+  reason?: string;
+}
+
+export interface CiaForm {
+  id: string;
+  title: string;
+  session: string;
+  semester: string;
+  departmentId: string;
+  departmentName: string;
+  majorSubjectId: string;
+  majorSubjectCode: string;
+  majorSubjectName: string;
+  subjectType?: SubjectType;
+  targetSubjectId?: string;
+  targetSubjectCode?: string;
+  targetSubjectName?: string;
+  inchargeId?: string;
+  inchargeName: string;
+  inchargeEmail?: string;
+  accessToken: string;
+  tokenExpiresAt?: string;
+  maxMarks: number;
+  minPassingMarks: number;
+  allowDecimals: boolean;
+  isActive: boolean;
+  isRevoked: boolean;
+  isLocked: boolean;
+  status: 'draft' | 'published' | 'submitted' | 'closed';
+  totalStudents: number;
+  enteredCount: number;
+  absentCount: number;
+  mismatchCount?: number;
+  instructions?: string;
+  submittedAt?: string;
+  submittedBy?: string;
+  unlockedAt?: string;
+  unlockedBy?: string;
+  unlockHistory?: CiaUnlockHistoryEntry[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CiaMarkRecord {
+  id: string; // cia_${ciaFormId}_${cleanRoll}_${cleanSubjCode}
+  ciaFormId: string;
+  nepEnrollmentId: string;
+  rollNumber: string;
+  studentName: string;
+  fatherName?: string;
+  session: string;
+  semester: string;
+  departmentId: string;
+  majorSubjectCode: string;
+  subjectId: string;
+  subjectCode: string;
+  subjectName: string;
+  subjectType: SubjectType;
+  marksObtained: number | null;
+  isPresent: boolean;
+  maxMarks: number;
+  minPassingMarks: number;
+  resultStatus: 'PASS' | 'FAIL' | 'ABSENT' | 'PENDING';
+  remarks?: string;
+  subjectUpdateVerified: boolean;
+  subjectMismatchFlag?: boolean;
+  mismatchReason?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface NepAndCiaPortalSummary {
+  totalMasterSubjects: number;
+  activeMasterSubjects: number;
+  totalEligibilityRules: number;
+  totalMajorIncharges: number;
+  totalNepStudents: number;
+  subjectUpdateCompletedCount: number;
+  subjectUpdatePendingCount: number;
+  totalCiaForms: number;
+  totalCiaMarksSubmitted: number;
+  totalCiaMismatches: number;
+}
+
 
 
