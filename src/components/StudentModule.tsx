@@ -194,20 +194,32 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
     setNepSyncFeedback(null);
     try {
       setLoadingNepModal(true);
-      const [enrList, masterList] = await Promise.all([
+      const [enrRes, masterRes] = await Promise.allSettled([
         getNepStudentEnrollments({
           session: selectedSession,
           semester: selectedSemester,
         }),
         getMasterSubjects(),
       ]);
-      const majors = masterList.filter(
-        (m) => m.subjectType.toUpperCase() === 'MJC' && m.isActive !== false
-      );
-      setNepEnrollments(enrList);
-      setNepMajorSubjects(majors);
-      if (majors.length > 0 && !selectedSyncMajorId) {
-        setSelectedSyncMajorId(majors[0].id);
+      const errors: string[] = [];
+      if (enrRes.status === 'fulfilled') {
+        setNepEnrollments(enrRes.value);
+      } else {
+        errors.push(enrRes.reason?.message || 'Failed to load NEP enrollments.');
+      }
+      if (masterRes.status === 'fulfilled') {
+        const majors = masterRes.value.filter(
+          (m) => String(m.subjectType || '').trim().toUpperCase() === 'MJC' && m.isActive !== false
+        );
+        setNepMajorSubjects(majors);
+        if (majors.length > 0 && !selectedSyncMajorId) {
+          setSelectedSyncMajorId(majors[0].id);
+        }
+      } else {
+        errors.push(masterRes.reason?.message || 'Failed to load Central Subject Master.');
+      }
+      if (errors.length > 0) {
+        setNepSyncFeedback(errors.join(' '));
       }
     } catch (err: any) {
       setNepSyncFeedback(err.message || 'Failed to load NEP Academic Profiles.');

@@ -13,6 +13,7 @@ import {
   ArrowRightLeft,
   Sparkles,
   Tag,
+  RefreshCw,
 } from 'lucide-react';
 import {
   Subject,
@@ -98,16 +99,24 @@ export const SubjectModule: React.FC<SubjectModuleProps> = ({
   const loadMasterData = async () => {
     try {
       setLoadingMaster(true);
-      const [msList, stList, semList, sessList] = await Promise.all([
+      const [msRes, stRes, semRes, sessRes] = await Promise.allSettled([
         getMasterSubjects(),
         getSubjectTypes(true),
         getAcademicSemesters(),
         getAcademicSessions(),
       ]);
-      setMasterSubjects(msList);
-      setSubjectTypes(stList);
-      setSemesters(semList);
-      setSessions(sessList);
+      const errors: string[] = [];
+      if (msRes.status === 'fulfilled') setMasterSubjects(msRes.value);
+      else errors.push(msRes.reason?.message || 'Failed to load NEP Master Subjects.');
+      if (stRes.status === 'fulfilled') setSubjectTypes(stRes.value);
+      else errors.push(stRes.reason?.message || 'Failed to load Subject Types.');
+      if (semRes.status === 'fulfilled') setSemesters(semRes.value);
+      else errors.push(semRes.reason?.message || 'Failed to load Semesters.');
+      if (sessRes.status === 'fulfilled') setSessions(sessRes.value);
+      else errors.push(sessRes.reason?.message || 'Failed to load Academic Sessions.');
+      if (errors.length > 0) {
+        setMasterNotice({ type: 'err', text: errors.join(' ') });
+      }
     } catch (err: any) {
       setMasterNotice({ type: 'err', text: err.message || 'Failed to load Subject Master.' });
     } finally {
@@ -255,15 +264,20 @@ export const SubjectModule: React.FC<SubjectModuleProps> = ({
   const filteredMaster = useMemo(() => {
     const q = masterSearch.trim().toLowerCase();
     return masterSubjects.filter((s) => {
-      if (masterTypeFilter !== 'ALL' && s.subjectType !== masterTypeFilter) return false;
+      if (
+        masterTypeFilter !== 'ALL' &&
+        String(s.subjectType || '').trim().toUpperCase() !== masterTypeFilter.trim().toUpperCase()
+      ) {
+        return false;
+      }
       if (masterDeptFilter !== 'ALL' && s.departmentId !== masterDeptFilter) return false;
       if (masterStatusFilter === 'ACTIVE' && s.isActive === false) return false;
       if (masterStatusFilter === 'INACTIVE' && s.isActive !== false) return false;
       if (q) {
         return (
-          s.subjectCode.toLowerCase().includes(q) ||
-          s.subjectName.toLowerCase().includes(q) ||
-          (s.departmentName || '').toLowerCase().includes(q)
+          String(s.subjectCode || '').toLowerCase().includes(q) ||
+          String(s.subjectName || '').toLowerCase().includes(q) ||
+          String(s.departmentName || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -514,9 +528,21 @@ export const SubjectModule: React.FC<SubjectModuleProps> = ({
                 )}
                 <span>{masterNotice.text}</span>
               </div>
-              <button type="button" onClick={() => setMasterNotice(null)}>
-                <X className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {masterNotice.type === 'err' && (
+                  <button
+                    type="button"
+                    onClick={loadMasterData}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Retry</span>
+                  </button>
+                )}
+                <button type="button" onClick={() => setMasterNotice(null)} className="cursor-pointer">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
 

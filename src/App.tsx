@@ -113,6 +113,7 @@ export default function App() {
   const [admin, setAdmin] = useState<AdminProfile | null>(null);
   const [collegeName, setCollegeName] = useState('NGM Degree Mahavidyalaya');
   const [loading, setLoading] = useState(true);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
 
   // Appearance Customization State (Admin scope)
   const [appearanceSettings, setAppearanceSettings] = useState<AppearanceSettings>(() => ({
@@ -197,6 +198,20 @@ export default function App() {
     }
 
     initSystem(Boolean(token));
+  }, []);
+
+  // Automatically clear stale admin sessions when any /api/admin/* call returns HTTP 401
+  useEffect(() => {
+    const handleSessionExpired = (event: Event) => {
+      const detail = (event as CustomEvent<{ message?: string }>).detail;
+      localStorage.removeItem('admin_session_token');
+      setAdmin(null);
+      setSessionNotice(
+        detail?.message || 'Your administrator session expired. Please sign in again to continue.'
+      );
+    };
+    window.addEventListener('ngm-admin-session-expired', handleSessionExpired);
+    return () => window.removeEventListener('ngm-admin-session-expired', handleSessionExpired);
   }, []);
 
   const lastStatsLoadedAtRef = React.useRef<number>(0);
@@ -419,6 +434,7 @@ export default function App() {
   // Auth Handlers
   const handleLoginSuccess = (adminProfile: AdminProfile, sessionToken: string) => {
     setAdmin(adminProfile);
+    setSessionNotice(null);
     localStorage.setItem('admin_session_token', sessionToken);
     setShowLoginModal(false);
     setShowBootstrapModal(false);
@@ -438,6 +454,7 @@ export default function App() {
       // Ignore
     }
     localStorage.removeItem('admin_session_token');
+    setSessionNotice(null);
     setAdmin(null);
   };
 
@@ -501,6 +518,7 @@ export default function App() {
       <>
         <PortalLoginPage
           collegeName={collegeName}
+          sessionNotice={sessionNotice}
           onLoginSuccess={handleLoginSuccess}
           onRequireSetup={handleRequireSetup}
           onOpenRecovery={() => setShowRecoveryModal(true)}

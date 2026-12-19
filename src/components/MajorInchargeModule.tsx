@@ -60,20 +60,29 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
   const [saving, setSaving] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
+  const [pendingRegenIncharge, setPendingRegenIncharge] = useState<MajorIncharge | null>(null);
+  const [regeneratingId, setRegeneratingId] = useState<string | null>(null);
+
   const loadData = async () => {
     try {
       setLoading(true);
       setError(null);
-      const [incList, sessList, semList, subjList] = await Promise.all([
+      const [incRes, sessRes, semRes, subjRes] = await Promise.allSettled([
         getMajorIncharges(),
         getAcademicSessions(),
         getAcademicSemesters(),
         getMasterSubjects(),
       ]);
-      setIncharges(incList);
-      setSessions(sessList);
-      setSemesters(semList);
-      setMasterSubjects(subjList);
+      const errors: string[] = [];
+      if (incRes.status === 'fulfilled') setIncharges(incRes.value);
+      else errors.push(incRes.reason?.message || 'Failed to load Major Incharges.');
+      if (sessRes.status === 'fulfilled') setSessions(sessRes.value);
+      else errors.push(sessRes.reason?.message || 'Failed to load sessions.');
+      if (semRes.status === 'fulfilled') setSemesters(semRes.value);
+      else errors.push(semRes.reason?.message || 'Failed to load semesters.');
+      if (subjRes.status === 'fulfilled') setMasterSubjects(subjRes.value);
+      else errors.push(subjRes.reason?.message || 'Failed to load Central Subject Master.');
+      if (errors.length > 0) setError(errors.join(' '));
     } catch (err: any) {
       setError(err.message || 'Failed to load Major Incharges.');
     } finally {
@@ -86,7 +95,10 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
   }, []);
 
   const majorSubjects = useMemo(
-    () => masterSubjects.filter((s) => s.subjectType.toUpperCase() === 'MJC' && s.isActive !== false),
+    () =>
+      masterSubjects.filter(
+        (s) => String(s.subjectType || '').trim().toUpperCase() === 'MJC' && s.isActive !== false
+      ),
     [masterSubjects]
   );
 
@@ -196,20 +208,29 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
     }
   };
 
-  const handleRegenerateToken = async (inc: MajorIncharge) => {
-    const ok = window.confirm(
-      `Regenerate access token for ${inc.inchargeName} (${inc.majorSubjectCode})?\nThe old token will be invalidated.`
-    );
-    if (!ok) return;
+  const handleRegenerateToken = (inc: MajorIncharge) => {
+    setError(null);
+    setSuccessMsg(null);
+    setPendingRegenIncharge(inc);
+  };
+
+  const confirmRegenerateToken = async () => {
+    if (!pendingRegenIncharge) return;
+    const inc = pendingRegenIncharge;
     try {
+      setRegeneratingId(inc.id);
       await saveMajorIncharge({
         ...inc,
         regenerateToken: true,
       });
+      setPendingRegenIncharge(null);
       setSuccessMsg(`Regenerated access token for ${inc.inchargeName}.`);
       await loadData();
     } catch (err: any) {
+      setPendingRegenIncharge(null);
       setError(err.message || 'Failed to regenerate token.');
+    } finally {
+      setRegeneratingId(null);
     }
   };
 
@@ -253,9 +274,19 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
       </div>
 
       {error && (
-        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
+        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={loadData}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 
@@ -617,6 +648,47 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirm Regenerate Token */}
+      {pendingRegenIncharge && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="relative w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 shrink-0">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-100">Regenerate Access Token?</h3>
+                <p className="text-xs text-slate-300 mt-1">
+                  Incharge: <strong>{pendingRegenIncharge.inchargeName}</strong>{' '}
+                  <span className="font-mono text-indigo-400">({pendingRegenIncharge.majorSubjectCode})</span>
+                </p>
+                <p className="text-xs text-slate-400 mt-2 leading-relaxed">
+                  The previous access token will immediately stop working.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={Boolean(regeneratingId)}
+                onClick={() => setPendingRegenIncharge(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(regeneratingId)}
+                onClick={confirmRegenerateToken}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-50"
+              >
+                {regeneratingId ? 'Regenerating...' : 'Regenerate Token'}
+              </button>
+            </div>
           </div>
         </div>
       )}

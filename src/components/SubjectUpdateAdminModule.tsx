@@ -98,11 +98,15 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
   const [manualSection, setManualSection] = useState('');
   const [syncingStudents, setSyncingStudents] = useState(false);
 
+  // In-app unlock confirmation modal (avoids blocked browser window.confirm in iframes)
+  const [pendingUnlockForm, setPendingUnlockForm] = useState<NepSubjectUpdateForm | null>(null);
+  const [unlockingFormId, setUnlockingFormId] = useState<string | null>(null);
+
   const loadBase = async () => {
     try {
       setLoading(true);
       setError(null);
-      const [sessList, semList, subjList, ruleList, incList, formList] = await Promise.all([
+      const [sessRes, semRes, subjRes, ruleRes, incRes, formRes] = await Promise.allSettled([
         getAcademicSessions(),
         getAcademicSemesters(),
         getMasterSubjects(),
@@ -110,22 +114,38 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
         getMajorIncharges(),
         getSubjectUpdateForms(),
       ]);
-      setSessions(sessList);
-      setSemesters(semList);
-      setMasterSubjects(subjList);
-      setRules(ruleList);
-      setIncharges(incList);
-      setForms(formList);
-
-      if (formList.length > 0 && !formList.some((f) => f.id === selectedFormId)) {
-        setSelectedFormId(formList[0].id);
+      const errors: string[] = [];
+      if (sessRes.status === 'fulfilled') {
+        setSessions(sessRes.value);
+        if (!newFormSession && sessRes.value.length > 0) {
+          setNewFormSession((sessRes.value.find((s) => s.isActive) || sessRes.value[0]).sessionName);
+        }
+      } else {
+        errors.push(sessRes.reason?.message || 'Failed to load sessions.');
       }
-      if (!newFormSession && sessList.length > 0) {
-        setNewFormSession((sessList.find((s) => s.isActive) || sessList[0]).sessionName);
+      if (semRes.status === 'fulfilled') {
+        setSemesters(semRes.value);
+        if (!newFormSemester && semRes.value.length > 0) {
+          setNewFormSemester(semRes.value[0].semesterName);
+        }
+      } else {
+        errors.push(semRes.reason?.message || 'Failed to load semesters.');
       }
-      if (!newFormSemester && semList.length > 0) {
-        setNewFormSemester(semList[0].semesterName);
+      if (subjRes.status === 'fulfilled') setMasterSubjects(subjRes.value);
+      else errors.push(subjRes.reason?.message || 'Failed to load Central Subject Master.');
+      if (ruleRes.status === 'fulfilled') setRules(ruleRes.value);
+      else errors.push(ruleRes.reason?.message || 'Failed to load eligibility rules.');
+      if (incRes.status === 'fulfilled') setIncharges(incRes.value);
+      else errors.push(incRes.reason?.message || 'Failed to load Major Incharges.');
+      if (formRes.status === 'fulfilled') {
+        setForms(formRes.value);
+        if (formRes.value.length > 0 && !formRes.value.some((f) => f.id === selectedFormId)) {
+          setSelectedFormId(formRes.value[0].id);
+        }
+      } else {
+        errors.push(formRes.reason?.message || 'Failed to load Subject Update forms.');
       }
+      if (errors.length > 0) setError(errors.join(' '));
     } catch (err: any) {
       setError(err.message || 'Failed to load Subject Update configuration.');
     } finally {
@@ -167,7 +187,10 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
   }, [selectedForm?.id, selectedForm?.updatedAt]);
 
   const majorSubjects = useMemo(
-    () => masterSubjects.filter((s) => s.subjectType.toUpperCase() === 'MJC' && s.isActive !== false),
+    () =>
+      masterSubjects.filter(
+        (s) => String(s.subjectType || '').trim().toUpperCase() === 'MJC' && s.isActive !== false
+      ),
     [masterSubjects]
   );
 
@@ -246,18 +269,27 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
     }
   };
 
-  const handleUnlockForm = async (form: NepSubjectUpdateForm) => {
-    const ok = window.confirm(
-      `Unlock submitted Subject Update selections for "${form.title}"?\nStudents marked Submitted/Verified will move back to Draft so changes can be saved.`
-    );
-    if (!ok) return;
+  const handleUnlockForm = (form: NepSubjectUpdateForm) => {
+    setError(null);
+    setSuccessMsg(null);
+    setPendingUnlockForm(form);
+  };
+
+  const confirmUnlockForm = async () => {
+    if (!pendingUnlockForm) return;
+    const form = pendingUnlockForm;
     try {
+      setUnlockingFormId(form.id);
       await unlockSubjectUpdateFormAdmin(form.id);
+      setPendingUnlockForm(null);
       setSuccessMsg(`Unlocked Subject Update entries for ${form.majorSubjectCode}.`);
       await loadBase();
       await loadEnrollmentsForForm(form);
     } catch (err: any) {
+      setPendingUnlockForm(null);
       setError(err.message || 'Failed to unlock Subject Update form.');
+    } finally {
+      setUnlockingFormId(null);
     }
   };
 
@@ -461,9 +493,19 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
       </div>
 
       {error && (
-        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
+        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={loadBase}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 
@@ -1100,6 +1142,46 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirm Unlock Subject Update Form */}
+      {pendingUnlockForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="relative w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 shrink-0">
+                <Unlock className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-100">Unlock Subject Update Form?</h3>
+                <p className="text-xs text-slate-300 mt-1">
+                  Form: <strong>{pendingUnlockForm.title}</strong>
+                </p>
+                <p className="text-xs text-slate-400 mt-2 leading-relaxed">
+                  Students marked Submitted/Verified will move back to Draft so changes can be saved.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={Boolean(unlockingFormId)}
+                onClick={() => setPendingUnlockForm(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(unlockingFormId)}
+                onClick={confirmUnlockForm}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-50"
+              >
+                {unlockingFormId ? 'Unlocking...' : 'Unlock Form'}
+              </button>
+            </div>
           </div>
         </div>
       )}

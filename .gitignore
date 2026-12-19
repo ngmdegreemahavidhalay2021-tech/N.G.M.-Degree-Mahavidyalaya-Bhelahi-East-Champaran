@@ -21,6 +21,7 @@ coverage/
 *service-account*.json
 *.pem
 *.key
+.runtime-jwt-secret
 firebase-debug.log
 firestore-debug.log
 

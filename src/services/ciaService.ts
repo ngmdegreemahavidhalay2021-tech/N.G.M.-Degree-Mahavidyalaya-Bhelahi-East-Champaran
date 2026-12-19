@@ -48,6 +48,13 @@ async function parseApiJson<T>(res: Response): Promise<T> {
     throw new Error(`Unexpected server response (${res.status}). Please retry.`);
   }
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('ngm-admin-session-expired', {
+          detail: { message: data?.message || 'Your administrator session has expired. Please sign in again.' },
+        })
+      );
+    }
     throw new Error(data?.message || data?.error || `Request failed (${res.status})`);
   }
   return data as T;

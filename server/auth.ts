@@ -1,13 +1,35 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
-const JWT_SECRET =
-  process.env.JWT_SECRET ||
-  (() => {
+function resolveJwtSecret(): string {
+  const envSecret = process.env.JWT_SECRET?.trim();
+  if (envSecret && envSecret.length >= 16) {
+    return envSecret;
+  }
+
+  // Fallback for local/container runs without JWT_SECRET: persist a random 256-bit
+  // server-only secret so dev/container restarts do not invalidate active admin sessions.
+  const secretPath = path.resolve(process.cwd(), '.runtime-jwt-secret');
+  try {
+    if (fs.existsSync(secretPath)) {
+      const existing = fs.readFileSync(secretPath, 'utf8').trim();
+      if (existing.length >= 32) {
+        return existing;
+      }
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretPath, generated, { mode: 0o600 });
+    return generated;
+  } catch {
     if (process.env.NODE_ENV === 'production') {
       console.warn('[AUTH] JWT_SECRET environment variable is not set; using ephemeral secret.');
     }
     return crypto.randomBytes(32).toString('hex');
-  })();
+  }
+}
+
+const JWT_SECRET = resolveJwtSecret();
 
 export interface AdminPayload {
   uid: string;

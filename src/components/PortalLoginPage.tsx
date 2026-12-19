@@ -19,6 +19,7 @@ import { AdminProfile } from '../types';
 
 interface PortalLoginPageProps {
   collegeName: string;
+  sessionNotice?: string | null;
   onLoginSuccess: (admin: AdminProfile, token: string) => void;
   onRequireSetup: (setupToken: string) => void;
   onOpenRecovery: () => void;
@@ -26,6 +27,7 @@ interface PortalLoginPageProps {
 
 export const PortalLoginPage: React.FC<PortalLoginPageProps> = ({
   collegeName,
+  sessionNotice,
   onLoginSuccess,
   onRequireSetup,
   onOpenRecovery,
@@ -134,6 +136,14 @@ export const PortalLoginPage: React.FC<PortalLoginPageProps> = ({
                 Authentication required to access student marks, practical forms, and college reports.
               </p>
             </div>
+
+            {/* Session Notice Banner */}
+            {sessionNotice && !errorMessage && (
+              <div className="mb-6 p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2.5 animate-fadeIn">
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                <div className="flex-1 leading-relaxed">{sessionNotice}</div>
+              </div>
+            )}
 
             {/* Error Banner */}
             {errorMessage && (

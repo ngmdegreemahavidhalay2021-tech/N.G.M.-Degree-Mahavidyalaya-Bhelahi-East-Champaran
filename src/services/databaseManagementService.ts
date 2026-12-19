@@ -20,6 +20,13 @@ function getAdminAuthHeaders(): Record<string, string> {
 async function handleApiResponse<T>(res: Response, fallbackError: string): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('ngm-admin-session-expired', {
+          detail: { message: data?.message || 'Your administrator session has expired. Please sign in again.' },
+        })
+      );
+    }
     throw new Error(data?.message || data?.error || fallbackError);
   }
   return data as T;

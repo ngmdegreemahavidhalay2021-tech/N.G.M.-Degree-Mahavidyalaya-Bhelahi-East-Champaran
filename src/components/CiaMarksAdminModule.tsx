@@ -17,6 +17,7 @@ import {
   Upload,
   Lock,
   X,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   AcademicSemester,
@@ -103,28 +104,43 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
     try {
       setLoading(true);
       setError(null);
-      const [sessList, semList, subjList, incList, formList] = await Promise.all([
+      const [sessRes, semRes, subjRes, incRes, formRes] = await Promise.allSettled([
         getAcademicSessions(),
         getAcademicSemesters(),
         getMasterSubjects(),
         getMajorIncharges(),
         getCiaForms(),
       ]);
-      setSessions(sessList);
-      setSemesters(semList);
-      setMasterSubjects(subjList);
-      setIncharges(incList);
-      setForms(formList);
-
-      if (formList.length > 0 && !formList.some((f) => f.id === selectedFormId)) {
-        setSelectedFormId(formList[0].id);
+      const errors: string[] = [];
+      if (sessRes.status === 'fulfilled') {
+        setSessions(sessRes.value);
+        if (!newSession && sessRes.value.length > 0) {
+          setNewSession((sessRes.value.find((s) => s.isActive) || sessRes.value[0]).sessionName);
+        }
+      } else {
+        errors.push(sessRes.reason?.message || 'Failed to load sessions.');
       }
-      if (!newSession && sessList.length > 0) {
-        setNewSession((sessList.find((s) => s.isActive) || sessList[0]).sessionName);
+      if (semRes.status === 'fulfilled') {
+        setSemesters(semRes.value);
+        if (!newSemester && semRes.value.length > 0) {
+          setNewSemester(semRes.value[0].semesterName);
+        }
+      } else {
+        errors.push(semRes.reason?.message || 'Failed to load semesters.');
       }
-      if (!newSemester && semList.length > 0) {
-        setNewSemester(semList[0].semesterName);
+      if (subjRes.status === 'fulfilled') setMasterSubjects(subjRes.value);
+      else errors.push(subjRes.reason?.message || 'Failed to load Central Subject Master.');
+      if (incRes.status === 'fulfilled') setIncharges(incRes.value);
+      else errors.push(incRes.reason?.message || 'Failed to load Major Incharges.');
+      if (formRes.status === 'fulfilled') {
+        setForms(formRes.value);
+        if (formRes.value.length > 0 && !formRes.value.some((f) => f.id === selectedFormId)) {
+          setSelectedFormId(formRes.value[0].id);
+        }
+      } else {
+        errors.push(formRes.reason?.message || 'Failed to load CIA forms.');
       }
+      if (errors.length > 0) setError(errors.join(' '));
     } catch (err: any) {
       setError(err.message || 'Failed to load CIA Marks module.');
     } finally {
@@ -170,7 +186,10 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
   }, [selectedFormId]);
 
   const majorSubjects = useMemo(
-    () => masterSubjects.filter((s) => s.subjectType.toUpperCase() === 'MJC' && s.isActive !== false),
+    () =>
+      masterSubjects.filter(
+        (s) => String(s.subjectType || '').trim().toUpperCase() === 'MJC' && s.isActive !== false
+      ),
     [masterSubjects]
   );
 
@@ -451,9 +470,19 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
       </div>
 
       {error && (
-        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
+        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={loadBase}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 

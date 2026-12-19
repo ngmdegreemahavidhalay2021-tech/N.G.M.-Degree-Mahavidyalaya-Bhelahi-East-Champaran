@@ -75,11 +75,25 @@ async function writeNepActivityLog(
 
 // ==================== MASTER SUBJECTS (CENTRAL SUBJECT MASTER) ====================
 
+const SUBJECT_TYPE_SORT_ORDER = ['MJC', 'MIC', 'MDC', 'AEC', 'SEC', 'VAC'];
+
 export async function listMasterSubjectsServer(): Promise<MasterSubject[]> {
   const db = getDb();
   const snap = await getDocs(collection(db, 'masterSubjects'));
-  const list = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<MasterSubject, 'id'>) }));
-  return list.sort((a, b) => a.subjectCode.localeCompare(b.subjectCode));
+  const list = snap.docs.map((d) => ({ ...(d.data() as Omit<MasterSubject, 'id'>), id: d.id }));
+  return list.sort((a, b) => {
+    const typeA = String(a.subjectType || '').trim().toUpperCase();
+    const typeB = String(b.subjectType || '').trim().toUpperCase();
+    const rankA = SUBJECT_TYPE_SORT_ORDER.indexOf(typeA);
+    const rankB = SUBJECT_TYPE_SORT_ORDER.indexOf(typeB);
+    const effA = rankA === -1 ? 999 : rankA;
+    const effB = rankB === -1 ? 999 : rankB;
+    if (effA !== effB) return effA - effB;
+    if (typeA !== typeB) return typeA.localeCompare(typeB);
+    const nameCmp = String(a.subjectName || '').localeCompare(String(b.subjectName || ''));
+    if (nameCmp !== 0) return nameCmp;
+    return String(a.subjectCode || '').localeCompare(String(b.subjectCode || ''));
+  });
 }
 
 export async function upsertMasterSubjectServer(
@@ -245,10 +259,10 @@ export async function listNepEligibilityRulesServer(): Promise<NepEligibilityRul
   const db = getDb();
   const snap = await getDocs(collection(db, 'nepEligibilityRules'));
   return snap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as Omit<NepEligibilityRule, 'id'>) }))
+    .map((d) => ({ ...(d.data() as Omit<NepEligibilityRule, 'id'>), id: d.id }))
     .sort((a, b) =>
-      `${a.session}_${a.semester}_${a.majorSubjectCode}_${a.subjectType}`.localeCompare(
-        `${b.session}_${b.semester}_${b.majorSubjectCode}_${b.subjectType}`
+      `${a.session || ''}_${a.semester || ''}_${a.majorSubjectCode || ''}_${a.subjectType || ''}`.localeCompare(
+        `${b.session || ''}_${b.semester || ''}_${b.majorSubjectCode || ''}_${b.subjectType || ''}`
       )
     );
 }
@@ -361,8 +375,8 @@ export async function listMajorInchargesServer(): Promise<MajorIncharge[]> {
   const db = getDb();
   const snap = await getDocs(collection(db, 'majorIncharges'));
   return snap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as Omit<MajorIncharge, 'id'>) }))
-    .sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+    .map((d) => ({ ...(d.data() as Omit<MajorIncharge, 'id'>), id: d.id }))
+    .sort((a, b) => String(b.updatedAt || b.createdAt || '').localeCompare(String(a.updatedAt || a.createdAt || '')));
 }
 
 export async function upsertMajorInchargeServer(

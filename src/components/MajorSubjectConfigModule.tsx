@@ -12,6 +12,7 @@ import {
   Layers,
   Check,
   Filter,
+  RefreshCw,
 } from 'lucide-react';
 import type {
   AcademicSemester,
@@ -47,6 +48,8 @@ export const MajorSubjectConfigModule: React.FC<MajorSubjectConfigModuleProps> =
   const [masterSubjects, setMasterSubjects] = useState<MasterSubject[]>([]);
   const [rules, setRules] = useState<NepEligibilityRule[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasLoadedMaster, setHasLoadedMaster] = useState(false);
+  const [masterLoadError, setMasterLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -81,28 +84,65 @@ export const MajorSubjectConfigModule: React.FC<MajorSubjectConfigModuleProps> =
     try {
       setLoading(true);
       setError(null);
-      const [sessList, semList, typeList, subjList, ruleList] = await Promise.all([
+      setMasterLoadError(null);
+
+      const [sessRes, semRes, typeRes, subjRes, ruleRes] = await Promise.allSettled([
         getAcademicSessions(),
         getAcademicSemesters(),
         getSubjectTypes(),
         getMasterSubjects(),
         getNepEligibilityRules(),
       ]);
-      setSessions(sessList);
-      setSemesters(semList);
-      setSubjectTypes(typeList);
-      setMasterSubjects(subjList);
-      setRules(ruleList);
 
-      if (!formSession && sessList.length > 0) {
-        const activeSess = sessList.find((s) => s.isActive) || sessList[0];
-        setFormSession(activeSess.sessionName);
+      const errors: string[] = [];
+
+      if (sessRes.status === 'fulfilled') {
+        setSessions(sessRes.value);
+        if (!formSession && sessRes.value.length > 0) {
+          const activeSess = sessRes.value.find((s) => s.isActive) || sessRes.value[0];
+          setFormSession(activeSess.sessionName);
+        }
+      } else {
+        errors.push(sessRes.reason?.message || 'Failed to load academic sessions.');
       }
-      if (!formSemester && semList.length > 0) {
-        setFormSemester(semList[0].semesterName);
+
+      if (semRes.status === 'fulfilled') {
+        setSemesters(semRes.value);
+        if (!formSemester && semRes.value.length > 0) {
+          setFormSemester(semRes.value[0].semesterName);
+        }
+      } else {
+        errors.push(semRes.reason?.message || 'Failed to load semesters.');
+      }
+
+      if (typeRes.status === 'fulfilled') {
+        setSubjectTypes(typeRes.value);
+      } else {
+        errors.push(typeRes.reason?.message || 'Failed to load subject types.');
+      }
+
+      if (subjRes.status === 'fulfilled') {
+        setMasterSubjects(subjRes.value);
+        setHasLoadedMaster(true);
+      } else {
+        const msg = subjRes.reason?.message || 'Failed to load Central Subject Master.';
+        setMasterLoadError(msg);
+        errors.push(msg);
+      }
+
+      if (ruleRes.status === 'fulfilled') {
+        setRules(ruleRes.value);
+      } else {
+        errors.push(ruleRes.reason?.message || 'Failed to load eligibility rules.');
+      }
+
+      if (errors.length > 0) {
+        setError(errors.join(' '));
       }
     } catch (err: any) {
-      setError(err.message || 'Failed to load Major-wise NEP subject configuration.');
+      const msg = err.message || 'Failed to load Major-wise NEP subject configuration.';
+      setMasterLoadError(msg);
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -115,13 +155,15 @@ export const MajorSubjectConfigModule: React.FC<MajorSubjectConfigModuleProps> =
   // Active Major (MJC) subjects from Central Subject Master
   const majorMasterSubjects = useMemo(() => {
     return masterSubjects.filter(
-      (s) => s.subjectType.toUpperCase() === 'MJC' && s.isActive !== false
+      (s) => String(s.subjectType || '').trim().toUpperCase() === 'MJC' && s.isActive !== false
     );
   }, [masterSubjects]);
 
   // Target subject types (excluding MJC itself — Major subject defines the candidate's MJC)
   const targetSubjectTypes = useMemo(() => {
-    return subjectTypes.filter((t) => t.code.toUpperCase() !== 'MJC' && t.isActive !== false);
+    return subjectTypes.filter(
+      (t) => String(t.code || '').trim().toUpperCase() !== 'MJC' && t.isActive !== false
+    );
   }, [subjectTypes]);
 
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
@@ -190,14 +232,18 @@ export const MajorSubjectConfigModule: React.FC<MajorSubjectConfigModuleProps> =
     return masterSubjects.filter((subj) => {
       if (subj.isActive === false) return false;
       if (subj.id === formMajorSubjectId) return false;
-      if (!showAllTypesInPicker && subj.subjectType.toUpperCase() !== formSubjectType.toUpperCase()) {
+      if (
+        !showAllTypesInPicker &&
+        String(subj.subjectType || '').trim().toUpperCase() !==
+          String(formSubjectType || '').trim().toUpperCase()
+      ) {
         return false;
       }
       if (q) {
         return (
-          subj.subjectCode.toLowerCase().includes(q) ||
-          subj.subjectName.toLowerCase().includes(q) ||
-          (subj.departmentName || '').toLowerCase().includes(q)
+          String(subj.subjectCode || '').toLowerCase().includes(q) ||
+          String(subj.subjectName || '').toLowerCase().includes(q) ||
+          String(subj.departmentName || '').toLowerCase().includes(q)
         );
       }
       return true;
@@ -347,18 +393,30 @@ export const MajorSubjectConfigModule: React.FC<MajorSubjectConfigModuleProps> =
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={openCreateModal}
-          disabled={majorMasterSubjects.length === 0}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/25 disabled:opacity-50 transition-all cursor-pointer shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add Major Rule</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={loadData}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all cursor-pointer disabled:opacity-50"
+            title="Refresh subjects and rules"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            disabled={majorMasterSubjects.length === 0 || loading}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-lg shadow-indigo-600/25 disabled:opacity-50 transition-all cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Add Major Rule</span>
+          </button>
+        </div>
       </div>
 
-      {majorMasterSubjects.length === 0 && !loading && (
+      {majorMasterSubjects.length === 0 && !loading && hasLoadedMaster && !masterLoadError && (
         <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-start gap-2.5">
           <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
           <div>
@@ -371,9 +429,19 @@ export const MajorSubjectConfigModule: React.FC<MajorSubjectConfigModuleProps> =
       )}
 
       {error && (
-        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
+        <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={loadData}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Retry</span>
+          </button>
         </div>
       )}
 
