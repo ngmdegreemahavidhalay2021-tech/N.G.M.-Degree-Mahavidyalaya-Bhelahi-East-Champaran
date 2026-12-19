@@ -20,6 +20,9 @@ import {
   getRecoveryCodeServer,
   incrementRecoveryFailedAttemptServer,
   clearRecoveryCodeServer,
+  saveAdminSessionServer,
+  getAdminSessionServer,
+  deleteAdminSessionServer,
 } from './firestoreServer.ts';
 import {
   getDatabaseUsageMetricsServer,
@@ -280,15 +283,20 @@ apiRouter.post(['/bootstrap/complete-setup', '/api/bootstrap/complete-setup'], a
     );
 
     // Generate permanent session token (24 hours)
-    const permanentSessionToken = createSessionToken({
+    const setupSessionPayload = {
       uid: admin.uid,
       username: admin.username,
       email: admin.email,
-      role: 'admin',
+      role: 'admin' as const,
       fullName: admin.fullName,
       tokenVersion: admin.tokenVersion ?? 1,
+    };
+    const permanentSessionToken = createSessionToken(setupSessionPayload);
+    await saveAdminSessionServer(permanentSessionToken, setupSessionPayload).catch((err) => {
+      console.warn('[AUTH] Failed to persist setup session in Firestore:', (err as Error).message);
     });
 
+    res.setHeader('Cache-Control', 'no-store');
     setAdminSessionCookie(req, res, permanentSessionToken);
 
     return res.json({
@@ -379,15 +387,20 @@ async function handleLogin(req: Request, res: Response): Promise<any> {
     if (admin && admin.passwordHash) {
       const isPasswordValid = verifyPassword(inputPass, admin.passwordHash);
       if (isPasswordValid) {
-        const token = createSessionToken({
+        const loginSessionPayload = {
           uid: admin.uid,
           username: admin.username,
           email: admin.email,
-          role: 'admin',
+          role: 'admin' as const,
           fullName: admin.fullName || admin.username,
           tokenVersion: admin.tokenVersion ?? 1,
+        };
+        const token = createSessionToken(loginSessionPayload);
+        await saveAdminSessionServer(token, loginSessionPayload).catch((err) => {
+          console.warn('[AUTH] Failed to persist login session in Firestore:', (err as Error).message);
         });
 
+        res.setHeader('Cache-Control', 'no-store');
         setAdminSessionCookie(req, res, token);
 
         logAudit('ADMIN_LOGIN_SUCCESS', admin.username, 'Administrator logged in successfully.');
@@ -424,13 +437,14 @@ async function handleLogin(req: Request, res: Response): Promise<any> {
  */
 apiRouter.post(['/auth/verify-session', '/api/auth/verify-session'], async (req: Request, res: Response): Promise<any> => {
   try {
+    res.setHeader('Cache-Control', 'no-store');
     const token = extractAdminToken(req);
 
     if (!token) {
       return res.status(401).json({ valid: false, message: 'No session token provided.' });
     }
 
-    const payload = verifySessionToken(token);
+    const payload = await verifyTokenAcrossInstances(token);
     if (!payload || payload.role !== 'admin') {
       return res.status(401).json({ valid: false, message: 'Invalid or expired session token.' });
     }
@@ -470,7 +484,11 @@ apiRouter.post(['/auth/verify-session', '/api/auth/verify-session'], async (req:
  * POST /api/auth/logout
  * Explicit logout endpoint.
  */
-apiRouter.post(['/auth/logout', '/api/auth/logout'], (req: Request, res: Response) => {
+apiRouter.post(['/auth/logout', '/api/auth/logout'], async (req: Request, res: Response) => {
+  const token = extractAdminToken(req);
+  if (token) {
+    await deleteAdminSessionServer(token);
+  }
   clearAdminSessionCookie(req, res);
   logAudit('ADMIN_LOGOUT', 'ADMIN', 'Admin signed out.');
   res.json({ success: true, message: 'Administrator session ended successfully.' });
@@ -717,16 +735,30 @@ function extractAdminToken(req: Request): string | null {
   return null;
 }
 
+async function verifyTokenAcrossInstances(token: string) {
+  const jwtPayload = verifySessionToken(token);
+  if (jwtPayload && jwtPayload.role === 'admin') {
+    return jwtPayload;
+  }
+  // Multi-instance serverless fallback (e.g. Vercel without JWT_SECRET set):
+  // verify against SHA-256 hashed server-issued session record in Firestore.
+  const storedSession = await getAdminSessionServer(token);
+  if (storedSession && storedSession.role === 'admin') {
+    return storedSession;
+  }
+  return null;
+}
+
 /**
  * Helper: extract verified admin session payload from request
  */
-function extractAdminSession(req: Request) {
+async function extractAdminSession(req: Request) {
   const token = extractAdminToken(req);
   if (!token) {
     console.warn(`[AUTH] Missing admin token for ${req.method} ${req.originalUrl || req.url}`);
     return null;
   }
-  const payload = verifySessionToken(token);
+  const payload = await verifyTokenAcrossInstances(token);
   if (!payload || payload.role !== 'admin') {
     console.warn(`[AUTH] Invalid/expired admin token for ${req.method} ${req.originalUrl || req.url}`);
     return null;
@@ -842,13 +874,17 @@ apiRouter.post(['/admin/change-username', '/api/admin/change-username'], async (
 
     const updated = await updateAdminUsernameServer(admin.uid, clean);
 
-    const newToken = createSessionToken({
+    const updatedSessionPayload = {
       uid: updated.uid,
       username: updated.username,
       email: updated.email,
-      role: 'admin',
+      role: 'admin' as const,
       fullName: updated.fullName || updated.username,
       tokenVersion: updated.tokenVersion ?? admin.tokenVersion ?? 1,
+    };
+    const newToken = createSessionToken(updatedSessionPayload);
+    await saveAdminSessionServer(newToken, updatedSessionPayload).catch((err) => {
+      console.warn('[AUTH] Failed to persist rotated username session:', (err as Error).message);
     });
 
     setAdminSessionCookie(req, res, newToken);
@@ -910,13 +946,17 @@ apiRouter.post(['/admin/change-password', '/api/admin/change-password'], async (
     const newHash = hashPassword(newPassword);
     const { tokenVersion } = await updateAdminPasswordServer(admin.uid, newHash);
 
-    const newToken = createSessionToken({
+    const pwSessionPayload = {
       uid: admin.uid,
       username: admin.username,
       email: admin.email,
-      role: 'admin',
+      role: 'admin' as const,
       fullName: admin.fullName || admin.username,
       tokenVersion,
+    };
+    const newToken = createSessionToken(pwSessionPayload);
+    await saveAdminSessionServer(newToken, pwSessionPayload).catch((err) => {
+      console.warn('[AUTH] Failed to persist rotated password session:', (err as Error).message);
     });
 
     setAdminSessionCookie(req, res, newToken);
@@ -1088,7 +1128,8 @@ apiRouter.post(
  * Shared verified Permanent Admin guard for Database & Storage Management routes
  */
 async function requireVerifiedAdmin(req: Request, res: Response) {
-  const session = extractAdminSession(req);
+  res.setHeader('Cache-Control', 'no-store');
+  const session = await extractAdminSession(req);
   if (!session) {
     res.status(401).json({
       error: 'Unauthorized',

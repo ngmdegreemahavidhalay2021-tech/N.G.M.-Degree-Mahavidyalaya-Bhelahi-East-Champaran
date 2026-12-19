@@ -8,6 +8,15 @@ function resolveJwtSecret(): string {
     return envSecret;
   }
 
+  // On stateless/read-only serverless platforms (e.g. Vercel), avoid writing to disk;
+  // cross-instance verification falls back to SHA-256 hashed records in Firestore.
+  if (process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    console.warn(
+      '[AUTH] JWT_SECRET is not set on serverless runtime. Using Firestore-backed session verification fallback.'
+    );
+    return crypto.randomBytes(32).toString('hex');
+  }
+
   // Fallback for local/container runs without JWT_SECRET: persist a random 256-bit
   // server-only secret so dev/container restarts do not invalidate active admin sessions.
   const secretPath = path.resolve(process.cwd(), '.runtime-jwt-secret');
@@ -22,9 +31,6 @@ function resolveJwtSecret(): string {
     fs.writeFileSync(secretPath, generated, { mode: 0o600 });
     return generated;
   } catch {
-    if (process.env.NODE_ENV === 'production') {
-      console.warn('[AUTH] JWT_SECRET environment variable is not set; using ephemeral secret.');
-    }
     return crypto.randomBytes(32).toString('hex');
   }
 }

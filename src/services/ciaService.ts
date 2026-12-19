@@ -62,6 +62,7 @@ async function adminFetch(url: string, init: RequestInit = {}): Promise<Response
       : undefined;
   return fetch(url, {
     ...init,
+    cache: 'no-store',
     credentials: 'include',
     headers: getAdminAuthHeaders(extraHeaders),
   });

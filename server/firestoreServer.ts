@@ -10,7 +10,9 @@ import {
   where,
   limit,
   updateDoc,
+  deleteDoc,
 } from 'firebase/firestore';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { computeAdminUnlockUpdate, type SubjectTargetInput } from '../src/lib/practicalFormLock.ts';
@@ -717,5 +719,119 @@ export async function clearRecoveryCodeServer(uid: string): Promise<void> {
     },
     { merge: true }
   );
+}
+
+// ==================== CROSS-INSTANCE ADMIN SESSIONS (VERCEL SERVERLESS SAFE) ====================
+
+export interface StoredAdminSessionPayload {
+  uid: string;
+  username: string;
+  email: string;
+  role: 'admin';
+  fullName?: string;
+  tokenVersion?: number;
+  iat?: number;
+  iatMs?: number;
+  exp?: number;
+  createdAt?: string;
+  expiresAt?: string;
+}
+
+function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function decodeTokenClaims(token: string): { iat?: number; iatMs?: number; exp?: number } {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return {};
+    const decoded = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return {
+      iat: typeof decoded?.iat === 'number' ? decoded.iat : undefined,
+      iatMs: typeof decoded?.iatMs === 'number' ? decoded.iatMs : undefined,
+      exp: typeof decoded?.exp === 'number' ? decoded.exp : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Persists a one-way SHA-256 hash of an issued admin session token in Firestore so
+ * multi-instance / stateless serverless deployments (e.g. Vercel without JWT_SECRET)
+ * can reliably verify sessions across cold starts and separate Lambda instances.
+ */
+export async function saveAdminSessionServer(
+  token: string,
+  payload: {
+    uid: string;
+    username: string;
+    email: string;
+    role: 'admin';
+    fullName?: string;
+    tokenVersion?: number;
+  },
+  expiresInSeconds = 86400
+): Promise<void> {
+  if (!token || !payload?.uid) return;
+  const db = getDb();
+  const tokenHash = hashSessionToken(token);
+  const claims = decodeTokenClaims(token);
+  const nowMs = Date.now();
+  const iat = claims.iat ?? Math.floor(nowMs / 1000);
+  const iatMs = claims.iatMs ?? nowMs;
+  const exp = claims.exp ?? iat + expiresInSeconds;
+
+  await setDoc(doc(db, 'adminSessions', tokenHash), {
+    uid: payload.uid,
+    username: payload.username,
+    email: payload.email,
+    role: 'admin',
+    fullName: payload.fullName || payload.username,
+    tokenVersion: payload.tokenVersion ?? 1,
+    iat,
+    iatMs,
+    exp,
+    createdAt: new Date(iatMs).toISOString(),
+    expiresAt: new Date(exp * 1000).toISOString(),
+  });
+}
+
+export async function getAdminSessionServer(
+  token: string
+): Promise<StoredAdminSessionPayload | null> {
+  try {
+    if (!token || typeof token !== 'string') return null;
+    const db = getDb();
+    const tokenHash = hashSessionToken(token);
+    const ref = doc(db, 'adminSessions', tokenHash);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return null;
+
+    const data = snap.data() as StoredAdminSessionPayload;
+    if (!data || data.role !== 'admin' || !data.uid) return null;
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof data.exp === 'number' && data.exp < nowSec) {
+      deleteDoc(ref).catch(() => {});
+      return null;
+    }
+
+    return data;
+  } catch (err) {
+    console.warn('[FirestoreServer] getAdminSessionServer error:', (err as Error).message);
+    return null;
+  }
+}
+
+export async function deleteAdminSessionServer(token: string): Promise<void> {
+  try {
+    if (!token || typeof token !== 'string') return;
+    const db = getDb();
+    const tokenHash = hashSessionToken(token);
+    await deleteDoc(doc(db, 'adminSessions', tokenHash));
+  } catch {
+    // Ignore cleanup errors on logout
+  }
 }
 
