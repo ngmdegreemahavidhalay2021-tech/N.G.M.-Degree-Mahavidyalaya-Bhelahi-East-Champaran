@@ -1,4 +1,8 @@
 import { invalidateCrossModuleCaches } from '../lib/cacheInvalidation';
+import {
+  dispatchAdminSessionExpired,
+  getAdminAuthHeaders,
+} from '../lib/adminSession';
 import type {
   AllowedSubjectSummary,
   MajorIncharge,
@@ -10,14 +14,7 @@ import type {
   NepSubjectUpdateForm,
 } from '../types';
 
-function getAuthHeaders(): Record<string, string> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('admin_session_token') : null;
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
-}
-
-async function parseApiJson<T>(res: Response): Promise<T> {
+async function parseApiJson<T>(res: Response, isAdminEndpoint = true): Promise<T> {
   const text = await res.text();
   let data: any = null;
   try {
@@ -26,11 +23,9 @@ async function parseApiJson<T>(res: Response): Promise<T> {
     throw new Error(`Unexpected server response (${res.status}). Please retry.`);
   }
   if (!res.ok) {
-    if (res.status === 401 && typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('ngm-admin-session-expired', {
-          detail: { message: data?.message || 'Your administrator session has expired. Please sign in again.' },
-        })
+    if (res.status === 401 && isAdminEndpoint) {
+      dispatchAdminSessionExpired(
+        data?.message || 'Your administrator session has expired. Please sign in again.'
       );
     }
     throw new Error(data?.message || data?.error || `Request failed (${res.status})`);
@@ -38,10 +33,22 @@ async function parseApiJson<T>(res: Response): Promise<T> {
   return data as T;
 }
 
+async function adminFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const extraHeaders =
+    init.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)
+      ? (init.headers as Record<string, string>)
+      : undefined;
+  return fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers: getAdminAuthHeaders(extraHeaders),
+  });
+}
+
 // ==================== PORTAL SUMMARY ====================
 
 export async function fetchNepAndCiaSummary(): Promise<NepAndCiaPortalSummary> {
-  const res = await fetch('/api/admin/nep/summary', { headers: getAuthHeaders() });
+  const res = await adminFetch('/api/admin/nep/summary');
   const data = await parseApiJson<{ summary: NepAndCiaPortalSummary }>(res);
   return data.summary;
 }
@@ -49,7 +56,7 @@ export async function fetchNepAndCiaSummary(): Promise<NepAndCiaPortalSummary> {
 // ==================== CENTRAL SUBJECT MASTER ====================
 
 export async function getMasterSubjects(): Promise<MasterSubject[]> {
-  const res = await fetch('/api/admin/nep/master-subjects', { headers: getAuthHeaders() });
+  const res = await adminFetch('/api/admin/nep/master-subjects');
   const data = await parseApiJson<{ subjects: MasterSubject[] }>(res);
   return data.subjects || [];
 }
@@ -57,9 +64,8 @@ export async function getMasterSubjects(): Promise<MasterSubject[]> {
 export async function saveMasterSubject(
   payload: Partial<MasterSubject>
 ): Promise<MasterSubject> {
-  const res = await fetch('/api/admin/nep/master-subjects', {
+  const res = await adminFetch('/api/admin/nep/master-subjects', {
     method: 'POST',
-    headers: getAuthHeaders(),
     body: JSON.stringify(payload),
   });
   const data = await parseApiJson<{ subject: MasterSubject }>(res);
@@ -68,9 +74,8 @@ export async function saveMasterSubject(
 }
 
 export async function deleteMasterSubject(id: string): Promise<void> {
-  const res = await fetch(`/api/admin/nep/master-subjects/${encodeURIComponent(id)}`, {
+  const res = await adminFetch(`/api/admin/nep/master-subjects/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: getAuthHeaders(),
   });
   await parseApiJson<{ success: boolean }>(res);
   invalidateCrossModuleCaches(['nepMaster', 'nepRules']);
@@ -79,7 +84,7 @@ export async function deleteMasterSubject(id: string): Promise<void> {
 // ==================== MAJOR-WISE NEP ELIGIBILITY CONFIG ====================
 
 export async function getNepEligibilityRules(): Promise<NepEligibilityRule[]> {
-  const res = await fetch('/api/admin/nep/eligibility-rules', { headers: getAuthHeaders() });
+  const res = await adminFetch('/api/admin/nep/eligibility-rules');
   const data = await parseApiJson<{ rules: NepEligibilityRule[] }>(res);
   return data.rules || [];
 }
@@ -100,9 +105,8 @@ export async function saveNepEligibilityRule(payload: {
   isActive?: boolean;
   notes?: string;
 }): Promise<NepEligibilityRule> {
-  const res = await fetch('/api/admin/nep/eligibility-rules', {
+  const res = await adminFetch('/api/admin/nep/eligibility-rules', {
     method: 'POST',
-    headers: getAuthHeaders(),
     body: JSON.stringify(payload),
   });
   const data = await parseApiJson<{ rule: NepEligibilityRule }>(res);
@@ -111,9 +115,8 @@ export async function saveNepEligibilityRule(payload: {
 }
 
 export async function deleteNepEligibilityRule(id: string): Promise<void> {
-  const res = await fetch(`/api/admin/nep/eligibility-rules/${encodeURIComponent(id)}`, {
+  const res = await adminFetch(`/api/admin/nep/eligibility-rules/${encodeURIComponent(id)}`, {
     method: 'DELETE',
-    headers: getAuthHeaders(),
   });
   await parseApiJson<{ success: boolean }>(res);
   invalidateCrossModuleCaches(['nepRules', 'subjectUpdate']);
@@ -122,7 +125,7 @@ export async function deleteNepEligibilityRule(id: string): Promise<void> {
 // ==================== MAJOR INCHARGES ====================
 
 export async function getMajorIncharges(): Promise<MajorIncharge[]> {
-  const res = await fetch('/api/admin/nep/major-incharges', { headers: getAuthHeaders() });
+  const res = await adminFetch('/api/admin/nep/major-incharges');
   const data = await parseApiJson<{ incharges: MajorIncharge[] }>(res);
   return data.incharges || [];
 }
@@ -130,9 +133,8 @@ export async function getMajorIncharges(): Promise<MajorIncharge[]> {
 export async function saveMajorIncharge(
   payload: Partial<MajorIncharge> & { regenerateToken?: boolean }
 ): Promise<MajorIncharge> {
-  const res = await fetch('/api/admin/nep/major-incharges', {
+  const res = await adminFetch('/api/admin/nep/major-incharges', {
     method: 'POST',
-    headers: getAuthHeaders(),
     body: JSON.stringify(payload),
   });
   const data = await parseApiJson<{ incharge: MajorIncharge }>(res);
@@ -154,9 +156,7 @@ export async function getNepStudentEnrollments(filters?: {
   if (filters?.departmentId) params.set('departmentId', filters.departmentId);
   if (filters?.majorSubjectCode) params.set('majorSubjectCode', filters.majorSubjectCode);
   const qs = params.toString();
-  const res = await fetch(`/api/admin/nep/enrollments${qs ? `?${qs}` : ''}`, {
-    headers: getAuthHeaders(),
-  });
+  const res = await adminFetch(`/api/admin/nep/enrollments${qs ? `?${qs}` : ''}`);
   const data = await parseApiJson<{ enrollments: NepStudentEnrollment[] }>(res);
   return data.enrollments || [];
 }
@@ -178,9 +178,8 @@ export async function syncNepStudentEnrollmentsBatch(
     sourcePaperStudentId?: string;
   }>
 ): Promise<{ upsertedCount: number; createdCount: number; updatedCount: number }> {
-  const res = await fetch('/api/admin/nep/enrollments/sync', {
+  const res = await adminFetch('/api/admin/nep/enrollments/sync', {
     method: 'POST',
-    headers: getAuthHeaders(),
     body: JSON.stringify({ items }),
   });
   const data = await parseApiJson<{
@@ -195,7 +194,7 @@ export async function syncNepStudentEnrollmentsBatch(
 // ==================== SUBJECT UPDATE FORMS & SCOPED PORTAL ====================
 
 export async function getSubjectUpdateForms(): Promise<NepSubjectUpdateForm[]> {
-  const res = await fetch('/api/admin/nep/subject-update-forms', { headers: getAuthHeaders() });
+  const res = await adminFetch('/api/admin/nep/subject-update-forms');
   const data = await parseApiJson<{ forms: NepSubjectUpdateForm[] }>(res);
   return data.forms || [];
 }
@@ -203,9 +202,8 @@ export async function getSubjectUpdateForms(): Promise<NepSubjectUpdateForm[]> {
 export async function saveSubjectUpdateForm(
   payload: Partial<NepSubjectUpdateForm> & { regenerateToken?: boolean }
 ): Promise<NepSubjectUpdateForm> {
-  const res = await fetch('/api/admin/nep/subject-update-forms', {
+  const res = await adminFetch('/api/admin/nep/subject-update-forms', {
     method: 'POST',
-    headers: getAuthHeaders(),
     body: JSON.stringify(payload),
   });
   const data = await parseApiJson<{ form: NepSubjectUpdateForm }>(res);
@@ -221,11 +219,10 @@ export async function saveSubjectUpdateSelectionsAdmin(
     allocations: Record<string, NepSubjectSelectionItem[]>;
   }>
 ): Promise<{ savedCount: number; mismatchFlaggedCount: number; form: NepSubjectUpdateForm }> {
-  const res = await fetch(
+  const res = await adminFetch(
     `/api/admin/nep/subject-update-forms/${encodeURIComponent(formId)}/save`,
     {
       method: 'POST',
-      headers: getAuthHeaders(),
       body: JSON.stringify({ actionMode, entries }),
     }
   );
@@ -242,11 +239,10 @@ export async function unlockSubjectUpdateFormAdmin(
   formId: string,
   rollNumbers?: string[]
 ): Promise<void> {
-  const res = await fetch(
+  const res = await adminFetch(
     `/api/admin/nep/subject-update-forms/${encodeURIComponent(formId)}/unlock`,
     {
       method: 'POST',
-      headers: getAuthHeaders(),
       body: JSON.stringify({ rollNumbers }),
     }
   );
@@ -264,7 +260,7 @@ export async function fetchPublicSubjectUpdateByToken(token: string): Promise<{
     form: NepSubjectUpdateForm;
     students: NepStudentEnrollment[];
     rules: NepEligibilityRule[];
-  }>(res);
+  }>(res, false);
 }
 
 export async function savePublicSubjectUpdateByToken(
@@ -287,5 +283,5 @@ export async function savePublicSubjectUpdateByToken(
     savedCount: number;
     mismatchFlaggedCount: number;
     form: NepSubjectUpdateForm;
-  }>(res);
+  }>(res, false);
 }

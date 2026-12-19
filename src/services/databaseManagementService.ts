@@ -6,25 +6,17 @@ import {
   SessionDeletionPreview,
 } from '../types';
 
-function getAdminAuthHeaders(): Record<string, string> {
-  const token = localStorage.getItem('admin_session_token') || '';
-  if (!token) {
-    throw new Error('Administrator session expired. Please sign in again.');
-  }
-  return {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${token}`,
-  };
-}
+import {
+  dispatchAdminSessionExpired,
+  getAdminAuthHeaders,
+} from '../lib/adminSession';
 
 async function handleApiResponse<T>(res: Response, fallbackError: string): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    if (res.status === 401 && typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('ngm-admin-session-expired', {
-          detail: { message: data?.message || 'Your administrator session has expired. Please sign in again.' },
-        })
+    if (res.status === 401) {
+      dispatchAdminSessionExpired(
+        data?.message || 'Your administrator session has expired. Please sign in again.'
       );
     }
     throw new Error(data?.message || data?.error || fallbackError);
@@ -35,6 +27,7 @@ async function handleApiResponse<T>(res: Response, fallbackError: string): Promi
 export async function fetchDatabaseUsageMetrics(): Promise<DatabaseUsageMetrics> {
   const res = await fetch('/api/admin/database/usage', {
     method: 'GET',
+    credentials: 'include',
     headers: getAdminAuthHeaders(),
   });
   const data = await handleApiResponse<{ success: boolean; usage: DatabaseUsageMetrics }>(
@@ -50,6 +43,7 @@ export async function fetchSessionDeletionPreview(
   const encoded = encodeURIComponent(sessionName.trim());
   const res = await fetch(`/api/admin/database/session/${encoded}/preview`, {
     method: 'GET',
+    credentials: 'include',
     headers: getAdminAuthHeaders(),
   });
   const data = await handleApiResponse<{ success: boolean; preview: SessionDeletionPreview }>(
@@ -65,6 +59,7 @@ export async function downloadSessionBackupSnapshot(
   const encoded = encodeURIComponent(sessionName.trim());
   const res = await fetch(`/api/admin/database/session/${encoded}/backup`, {
     method: 'GET',
+    credentials: 'include',
     headers: getAdminAuthHeaders(),
   });
   const data = await handleApiResponse<{
@@ -103,6 +98,7 @@ export async function executePermanentDelete(
 ): Promise<DeletionExecutionResult> {
   const res = await fetch('/api/admin/database/delete', {
     method: 'POST',
+    credentials: 'include',
     headers: getAdminAuthHeaders(),
     body: JSON.stringify(payload),
   });
@@ -115,6 +111,7 @@ export async function executePermanentDelete(
 export async function fetchDeletionAuditLogs(): Promise<DeletionAuditLogEntry[]> {
   const res = await fetch('/api/admin/database/audit-logs', {
     method: 'GET',
+    credentials: 'include',
     headers: getAdminAuthHeaders(),
   });
   const data = await handleApiResponse<{ success: boolean; logs: DeletionAuditLogEntry[] }>(

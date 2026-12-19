@@ -1,5 +1,9 @@
 import * as XLSX from 'xlsx';
 import { invalidateCrossModuleCaches } from '../lib/cacheInvalidation';
+import {
+  dispatchAdminSessionExpired,
+  getAdminAuthHeaders,
+} from '../lib/adminSession';
 import { sanitizeSpreadsheetCell } from '../lib/spreadsheetSanitize';
 import type {
   CiaForm,
@@ -32,14 +36,7 @@ export interface CiaPortalPayload {
   >;
 }
 
-function getAuthHeaders(): Record<string, string> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('admin_session_token') : null;
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
-}
-
-async function parseApiJson<T>(res: Response): Promise<T> {
+async function parseApiJson<T>(res: Response, isAdminEndpoint = true): Promise<T> {
   const text = await res.text();
   let data: any = null;
   try {
@@ -48,11 +45,9 @@ async function parseApiJson<T>(res: Response): Promise<T> {
     throw new Error(`Unexpected server response (${res.status}). Please retry.`);
   }
   if (!res.ok) {
-    if (res.status === 401 && typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('ngm-admin-session-expired', {
-          detail: { message: data?.message || 'Your administrator session has expired. Please sign in again.' },
-        })
+    if (res.status === 401 && isAdminEndpoint) {
+      dispatchAdminSessionExpired(
+        data?.message || 'Your administrator session has expired. Please sign in again.'
       );
     }
     throw new Error(data?.message || data?.error || `Request failed (${res.status})`);
@@ -60,10 +55,22 @@ async function parseApiJson<T>(res: Response): Promise<T> {
   return data as T;
 }
 
+async function adminFetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const extraHeaders =
+    init.headers && !(init.headers instanceof Headers) && !Array.isArray(init.headers)
+      ? (init.headers as Record<string, string>)
+      : undefined;
+  return fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers: getAdminAuthHeaders(extraHeaders),
+  });
+}
+
 // ==================== ADMIN CIA FORM & MARKS API ====================
 
 export async function getCiaForms(): Promise<CiaForm[]> {
-  const res = await fetch('/api/admin/cia/forms', { headers: getAuthHeaders() });
+  const res = await adminFetch('/api/admin/cia/forms');
   const data = await parseApiJson<{ forms: CiaForm[] }>(res);
   return data.forms || [];
 }
@@ -71,9 +78,8 @@ export async function getCiaForms(): Promise<CiaForm[]> {
 export async function saveCiaForm(
   payload: Partial<CiaForm> & { regenerateToken?: boolean }
 ): Promise<CiaForm> {
-  const res = await fetch('/api/admin/cia/forms', {
+  const res = await adminFetch('/api/admin/cia/forms', {
     method: 'POST',
-    headers: getAuthHeaders(),
     body: JSON.stringify(payload),
   });
   const data = await parseApiJson<{ form: CiaForm }>(res);
@@ -82,9 +88,7 @@ export async function saveCiaForm(
 }
 
 export async function getCiaFormDetailsAdmin(formId: string): Promise<CiaPortalPayload> {
-  const res = await fetch(`/api/admin/cia/forms/${encodeURIComponent(formId)}/details`, {
-    headers: getAuthHeaders(),
-  });
+  const res = await adminFetch(`/api/admin/cia/forms/${encodeURIComponent(formId)}/details`);
   return parseApiJson<CiaPortalPayload>(res);
 }
 
@@ -108,9 +112,8 @@ export async function saveCiaMarksAdmin(
   rejectedReasons: string[];
   form: CiaForm;
 }> {
-  const res = await fetch(`/api/admin/cia/forms/${encodeURIComponent(formId)}/marks`, {
+  const res = await adminFetch(`/api/admin/cia/forms/${encodeURIComponent(formId)}/marks`, {
     method: 'POST',
-    headers: getAuthHeaders(),
     body: JSON.stringify({ entries, finalSubmit }),
   });
   const data = await parseApiJson<{
@@ -124,9 +127,8 @@ export async function saveCiaMarksAdmin(
 }
 
 export async function unlockCiaFormAdmin(formId: string, reason?: string): Promise<CiaForm> {
-  const res = await fetch(`/api/admin/cia/forms/${encodeURIComponent(formId)}/unlock`, {
+  const res = await adminFetch(`/api/admin/cia/forms/${encodeURIComponent(formId)}/unlock`, {
     method: 'POST',
-    headers: getAuthHeaders(),
     body: JSON.stringify({ reason }),
   });
   const data = await parseApiJson<{ form: CiaForm }>(res);
@@ -150,9 +152,7 @@ export async function getCiaMarksReport(filters?: {
   if (filters?.subjectType) params.set('subjectType', filters.subjectType);
   if (filters?.subjectCode) params.set('subjectCode', filters.subjectCode);
   const qs = params.toString();
-  const res = await fetch(`/api/admin/cia/marks/report${qs ? `?${qs}` : ''}`, {
-    headers: getAuthHeaders(),
-  });
+  const res = await adminFetch(`/api/admin/cia/marks/report${qs ? `?${qs}` : ''}`);
   const data = await parseApiJson<{ marks: CiaMarkRecord[] }>(res);
   return data.marks || [];
 }
@@ -161,7 +161,7 @@ export async function getCiaMarksReport(filters?: {
 
 export async function fetchPublicCiaByToken(token: string): Promise<CiaPortalPayload> {
   const res = await fetch(`/api/incharge/cia/${encodeURIComponent(token)}`);
-  return parseApiJson<CiaPortalPayload>(res);
+  return parseApiJson<CiaPortalPayload>(res, false);
 }
 
 export async function savePublicCiaMarksByToken(
@@ -194,7 +194,7 @@ export async function savePublicCiaMarksByToken(
     rejectedCount: number;
     rejectedReasons: string[];
     form: CiaForm;
-  }>(res);
+  }>(res, false);
 }
 
 // ==================== CIA EXCEL TEMPLATE, EXPORT & IMPORT ====================

@@ -289,6 +289,8 @@ apiRouter.post(['/bootstrap/complete-setup', '/api/bootstrap/complete-setup'], a
       tokenVersion: admin.tokenVersion ?? 1,
     });
 
+    setAdminSessionCookie(req, res, permanentSessionToken);
+
     return res.json({
       success: true,
       message: 'Permanent Administrator account established successfully in Firestore. Initial bootstrap credentials have been permanently disabled.',
@@ -386,6 +388,8 @@ async function handleLogin(req: Request, res: Response): Promise<any> {
           tokenVersion: admin.tokenVersion ?? 1,
         });
 
+        setAdminSessionCookie(req, res, token);
+
         logAudit('ADMIN_LOGIN_SUCCESS', admin.username, 'Administrator logged in successfully.');
 
         return res.json({
@@ -420,8 +424,7 @@ async function handleLogin(req: Request, res: Response): Promise<any> {
  */
 apiRouter.post(['/auth/verify-session', '/api/auth/verify-session'], async (req: Request, res: Response): Promise<any> => {
   try {
-    const authHeader = req.headers.authorization;
-    const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : req.body.token;
+    const token = extractAdminToken(req);
 
     if (!token) {
       return res.status(401).json({ valid: false, message: 'No session token provided.' });
@@ -443,8 +446,11 @@ apiRouter.post(['/auth/verify-session', '/api/auth/verify-session'], async (req:
       return res.status(401).json({ valid: false, message: 'Session invalidated after password change. Please log in again.' });
     }
 
+    setAdminSessionCookie(req, res, token);
+
     return res.json({
       valid: true,
+      token,
       admin: {
         uid: admin.uid,
         username: admin.username,
@@ -464,7 +470,8 @@ apiRouter.post(['/auth/verify-session', '/api/auth/verify-session'], async (req:
  * POST /api/auth/logout
  * Explicit logout endpoint.
  */
-apiRouter.post(['/auth/logout', '/api/auth/logout'], (_req: Request, res: Response) => {
+apiRouter.post(['/auth/logout', '/api/auth/logout'], (req: Request, res: Response) => {
+  clearAdminSessionCookie(req, res);
   logAudit('ADMIN_LOGOUT', 'ADMIN', 'Admin signed out.');
   res.json({ success: true, message: 'Administrator session ended successfully.' });
 });
@@ -616,15 +623,114 @@ function isTokenInvalidatedByPasswordChange(
   return false;
 }
 
+const ADMIN_SESSION_COOKIE = 'ngm_admin_session';
+
+function normalizeRawToken(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return null;
+  return trimmed;
+}
+
+function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') return out;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const xfProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (xfProto === 'https') return true;
+  if (xfProto === 'http') return false;
+  return Boolean(req.secure);
+}
+
+function appendSetCookie(res: Response, cookieValue: string): void {
+  const existing = res.getHeader?.('Set-Cookie');
+  if (!existing) {
+    res.setHeader('Set-Cookie', cookieValue);
+  } else if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, cookieValue]);
+  } else {
+    res.setHeader('Set-Cookie', [String(existing), cookieValue]);
+  }
+}
+
+function setAdminSessionCookie(req: Request, res: Response, token: string): void {
+  const secure = isHttpsRequest(req);
+  const attrs = [
+    `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'HttpOnly',
+    'Path=/',
+    'Max-Age=86400',
+    ...(secure ? ['SameSite=None', 'Secure', 'Partitioned'] : ['SameSite=Lax']),
+  ];
+  appendSetCookie(res, attrs.join('; '));
+}
+
+function clearAdminSessionCookie(req: Request, res: Response): void {
+  const secure = isHttpsRequest(req);
+  const attrs = [
+    `${ADMIN_SESSION_COOKIE}=`,
+    'HttpOnly',
+    'Path=/',
+    'Max-Age=0',
+    ...(secure ? ['SameSite=None', 'Secure', 'Partitioned'] : ['SameSite=Lax']),
+  ];
+  appendSetCookie(res, attrs.join('; '));
+}
+
+function extractAdminToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string') {
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (match) {
+      const tok = normalizeRawToken(match[1]);
+      if (tok) return tok;
+    }
+  }
+
+  const customHeader = req.headers['x-admin-session'];
+  const headerToken = normalizeRawToken(Array.isArray(customHeader) ? customHeader[0] : customHeader);
+  if (headerToken) return headerToken;
+
+  const cookies = parseCookieHeader(typeof req.headers.cookie === 'string' ? req.headers.cookie : undefined);
+  const cookieToken = normalizeRawToken(cookies[ADMIN_SESSION_COOKIE]);
+  if (cookieToken) return cookieToken;
+
+  const bodyToken = req.body && typeof req.body === 'object' ? normalizeRawToken(req.body.token) : null;
+  if (bodyToken) return bodyToken;
+
+  return null;
+}
+
 /**
  * Helper: extract verified admin session payload from request
  */
 function extractAdminSession(req: Request) {
-  const authHeader = req.headers.authorization;
-  const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : (req.body && req.body.token);
-  if (!token) return null;
+  const token = extractAdminToken(req);
+  if (!token) {
+    console.warn(`[AUTH] Missing admin token for ${req.method} ${req.originalUrl || req.url}`);
+    return null;
+  }
   const payload = verifySessionToken(token);
-  if (!payload || payload.role !== 'admin') return null;
+  if (!payload || payload.role !== 'admin') {
+    console.warn(`[AUTH] Invalid/expired admin token for ${req.method} ${req.originalUrl || req.url}`);
+    return null;
+  }
   return payload;
 }
 
@@ -745,6 +851,8 @@ apiRouter.post(['/admin/change-username', '/api/admin/change-username'], async (
       tokenVersion: updated.tokenVersion ?? admin.tokenVersion ?? 1,
     });
 
+    setAdminSessionCookie(req, res, newToken);
+
     logAudit('ADMIN_USERNAME_UPDATED', clean, `Administrator User ID changed from "${admin.username}" to "${clean}".`);
 
     return res.json({
@@ -810,6 +918,8 @@ apiRouter.post(['/admin/change-password', '/api/admin/change-password'], async (
       fullName: admin.fullName || admin.username,
       tokenVersion,
     });
+
+    setAdminSessionCookie(req, res, newToken);
 
     logAudit('ADMIN_PASSWORD_CHANGED', admin.username, `Administrator password changed successfully by ${admin.username}.`);
 

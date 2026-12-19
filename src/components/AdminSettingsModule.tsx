@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { AdminProfile, AppearanceMode, SystemBootstrapStatus } from '../types';
 import { changeAdminPassword, updateAdminUsername } from '../services/collegeService';
+import { getAdminSessionToken, setAdminSessionToken } from '../lib/adminSession';
 import { PortalThemeSelector } from './PortalThemeSelector';
 
 interface AdminSettingsModuleProps {
@@ -84,7 +85,7 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
       return;
     }
 
-    const token = localStorage.getItem('admin_session_token');
+    const token = getAdminSessionToken();
     if (!token) {
       setPasswordError('Session expired. Please log in again.');
       return;
@@ -104,7 +105,7 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
         throw new Error(res.error || 'Password update failed');
       }
       if (res.newToken) {
-        localStorage.setItem('admin_session_token', res.newToken);
+        setAdminSessionToken(res.newToken);
       }
 
       setPasswordMsg(res.message || 'Password changed successfully!');
@@ -141,7 +142,7 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
       return;
     }
 
-    const token = localStorage.getItem('admin_session_token');
+    const token = getAdminSessionToken();
     if (!token) {
       setUserIdError('Session expired. Please log in again.');
       return;
@@ -152,7 +153,7 @@ export const AdminSettingsModule: React.FC<AdminSettingsModuleProps> = ({
       const res = await updateAdminUsername(clean, token);
       if (res.success && res.profile) {
         if (res.newToken) {
-          localStorage.setItem('admin_session_token', res.newToken);
+          setAdminSessionToken(res.newToken);
         }
         onAdminUpdated?.(res.profile);
         setUserIdMsg(`User ID updated to "${res.profile.username}".`);

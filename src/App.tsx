@@ -48,6 +48,12 @@ import { CiaMarksAdminModule } from './components/CiaMarksAdminModule';
 import { PublicSubjectUpdateForm } from './components/PublicSubjectUpdateForm';
 import { PublicCiaMarksForm } from './components/PublicCiaMarksForm';
 import {
+  clearAdminSessionToken,
+  getAdminAuthHeaders,
+  getAdminSessionToken,
+  setAdminSessionToken,
+} from './lib/adminSession';
+import {
   Department,
   Subject,
   PracticalForm,
@@ -204,7 +210,7 @@ export default function App() {
   useEffect(() => {
     const handleSessionExpired = (event: Event) => {
       const detail = (event as CustomEvent<{ message?: string }>).detail;
-      localStorage.removeItem('admin_session_token');
+      clearAdminSessionToken();
       setAdmin(null);
       setSessionNotice(
         detail?.message || 'Your administrator session expired. Please sign in again to continue.'
@@ -309,24 +315,23 @@ export default function App() {
         }
       }
 
-      // Check saved session
-      const savedToken = localStorage.getItem('admin_session_token');
+      // Check saved session (via memory/localStorage token or HttpOnly cookie)
+      const savedToken = getAdminSessionToken();
       if (savedToken) {
         try {
           const res = await fetch('/api/auth/verify-session', {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${savedToken}`,
-            },
+            credentials: 'include',
+            headers: getAdminAuthHeaders(),
             body: JSON.stringify({ token: savedToken }),
           });
           const data = await res.json();
           if (data.valid && data.admin) {
+            setAdminSessionToken(data.token || savedToken);
             setAdmin(data.admin);
             await loadCollegeDatabase();
           } else {
-            localStorage.removeItem('admin_session_token');
+            clearAdminSessionToken();
           }
         } catch {
           // Token verification failed
@@ -433,9 +438,9 @@ export default function App() {
 
   // Auth Handlers
   const handleLoginSuccess = (adminProfile: AdminProfile, sessionToken: string) => {
+    setAdminSessionToken(sessionToken);
     setAdmin(adminProfile);
     setSessionNotice(null);
-    localStorage.setItem('admin_session_token', sessionToken);
     setShowLoginModal(false);
     setShowBootstrapModal(false);
     loadCollegeDatabase();
@@ -449,11 +454,11 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
-      await fetch('/api/auth/logout', { method: 'POST' });
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
     } catch {
       // Ignore
     }
-    localStorage.removeItem('admin_session_token');
+    clearAdminSessionToken();
     setSessionNotice(null);
     setAdmin(null);
   };
@@ -529,8 +534,8 @@ export default function App() {
             setupToken={setupToken}
             defaultInstitution={collegeName}
             onSuccess={(newAdmin, newToken) => {
+              setAdminSessionToken(newToken);
               setAdmin(newAdmin);
-              localStorage.setItem('admin_session_token', newToken);
               setShowBootstrapModal(false);
               setSetupToken(null);
               initSystem();
@@ -1025,8 +1030,8 @@ export default function App() {
           setupToken={setupToken}
           defaultInstitution={collegeName}
           onSuccess={(newAdmin, newToken) => {
+            setAdminSessionToken(newToken);
             setAdmin(newAdmin);
-            localStorage.setItem('admin_session_token', newToken);
             setShowBootstrapModal(false);
             setSetupToken(null);
             initSystem();

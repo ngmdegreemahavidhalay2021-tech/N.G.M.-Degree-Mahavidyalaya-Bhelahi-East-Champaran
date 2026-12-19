@@ -24,6 +24,7 @@ import {
   changeAdminPassword,
   updateAdminUsername,
 } from '../services/collegeService';
+import { getAdminSessionToken, setAdminSessionToken } from '../lib/adminSession';
 
 interface ProfileModuleProps {
   admin: AdminProfile;
@@ -85,7 +86,7 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
     setProfileSuccessMsg(null);
     setProfileErrorMsg(null);
 
-    const token = localStorage.getItem('admin_session_token');
+    const token = getAdminSessionToken();
     if (!token) {
       setProfileErrorMsg('Session expired. Please log in again.');
       return;
@@ -136,7 +137,7 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
       return;
     }
 
-    const token = localStorage.getItem('admin_session_token');
+    const token = getAdminSessionToken();
     if (!token) {
       setUsernameError('Session expired. Please log in again.');
       return;
@@ -147,7 +148,7 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
       const res = await updateAdminUsername(clean, token);
       if (res.success && res.profile) {
         if (res.newToken) {
-          localStorage.setItem('admin_session_token', res.newToken);
+          setAdminSessionToken(res.newToken);
         }
         setUsernameSuccess(res.message || 'User ID updated successfully! Use your new User ID for future logins.');
         onProfileUpdated(res.profile);
@@ -177,7 +178,7 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
       return;
     }
 
-    const token = localStorage.getItem('admin_session_token');
+    const token = getAdminSessionToken();
     if (!token) {
       setPasswordErrorMsg('Session expired. Please log in again.');
       return;
@@ -196,7 +197,7 @@ export const ProfileModule: React.FC<ProfileModuleProps> = ({
 
       if (res.success) {
         if (res.newToken) {
-          localStorage.setItem('admin_session_token', res.newToken);
+          setAdminSessionToken(res.newToken);
         }
         setPasswordSuccessMsg(res.message || 'Password changed successfully!');
         setCurrentPassword('');
