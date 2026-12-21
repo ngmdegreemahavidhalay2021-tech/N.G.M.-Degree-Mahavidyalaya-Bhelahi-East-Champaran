@@ -15,6 +15,7 @@ import {
   Sliders,
   ClipboardList,
   CheckSquare,
+  UserPlus,
   X,
 } from 'lucide-react';
 
@@ -23,6 +24,7 @@ export type SidebarModuleKey =
   | 'academic-sessions'
   | 'semesters'
   | 'students'
+  | 'nep-students'
   | 'subjects'
   | 'major-config'
   | 'departments'
@@ -67,9 +69,14 @@ const COLLAPSIBLE_GROUPS: MenuGroup[] = [
     items: [
       {
         key: 'students',
-        label: 'Student Directory',
+        label: 'Practical Students',
         icon: Users,
         matchKeys: ['students', 'academic-sessions', 'semesters'],
+      },
+      {
+        key: 'nep-students',
+        label: 'Subject Update Students',
+        icon: UserPlus,
       },
       { key: 'subjects', label: 'Subject Management', icon: BookOpen },
       { key: 'major-config', label: 'Major Subject Config', icon: Sliders },

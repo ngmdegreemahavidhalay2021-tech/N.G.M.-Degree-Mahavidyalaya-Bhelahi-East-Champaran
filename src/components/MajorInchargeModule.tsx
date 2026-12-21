@@ -16,6 +16,7 @@ import {
 import type {
   AcademicSemester,
   AcademicSession,
+  AssignedMajorSummary,
   Department,
   MajorIncharge,
   MasterSubject,
@@ -26,6 +27,11 @@ import {
   getMasterSubjects,
   saveMajorIncharge,
 } from '../services/nepService';
+import {
+  MultiMajorPicker,
+  formatAssignedMajorCodes,
+  getFormAssignedMajors,
+} from './MultiMajorPicker';
 
 interface MajorInchargeModuleProps {
   departments: Department[];
@@ -46,7 +52,8 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
 
   // Form fields
   const [departmentId, setDepartmentId] = useState('');
-  const [majorSubjectId, setMajorSubjectId] = useState('');
+  const [showAllDeptsInModal, setShowAllDeptsInModal] = useState(false);
+  const [selectedMajorIds, setSelectedMajorIds] = useState<string[]>([]);
   const [session, setSession] = useState('');
   const [semester, setSemester] = useState('');
   const [inchargeName, setInchargeName] = useState('');
@@ -104,11 +111,49 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
 
   const deptMap = useMemo(() => new Map(departments.map((d) => [d.id, d])), [departments]);
 
+  const mjcCountByDept = useMemo(() => {
+    const counts = new Map<string, number>();
+    majorSubjects.forEach((m) => {
+      if (!m.departmentId) return;
+      counts.set(m.departmentId, (counts.get(m.departmentId) || 0) + 1);
+    });
+    return counts;
+  }, [majorSubjects]);
+
+  const pickerMajorSubjects = useMemo(() => {
+    if (!departmentId || showAllDeptsInModal) return majorSubjects;
+    return majorSubjects.filter((m) => m.departmentId === departmentId);
+  }, [majorSubjects, departmentId, showAllDeptsInModal]);
+
+  const applyDepartmentSelection = (nextDeptId: string) => {
+    setDepartmentId(nextDeptId);
+    setShowAllDeptsInModal(false);
+    if (nextDeptId) {
+      const deptMajors = majorSubjects.filter((m) => m.departmentId === nextDeptId);
+      setSelectedMajorIds(deptMajors.map((m) => m.id));
+    }
+  };
+
   const openCreateModal = () => {
     setEditing(null);
-    const defaultMajor = majorSubjects[0];
-    setMajorSubjectId(defaultMajor?.id || '');
-    setDepartmentId(defaultMajor?.departmentId || departments[0]?.id || '');
+    const defaultDept =
+      departments.find((d) => (mjcCountByDept.get(d.id) || 0) > 0) || departments[0];
+    if (defaultDept) {
+      setDepartmentId(defaultDept.id);
+      setShowAllDeptsInModal(false);
+      const deptMajors = majorSubjects.filter((m) => m.departmentId === defaultDept.id);
+      setSelectedMajorIds(
+        deptMajors.length > 0
+          ? deptMajors.map((m) => m.id)
+          : majorSubjects[0]
+            ? [majorSubjects[0].id]
+            : []
+      );
+    } else {
+      setDepartmentId('');
+      setShowAllDeptsInModal(true);
+      setSelectedMajorIds(majorSubjects[0] ? [majorSubjects[0].id] : []);
+    }
     setSession(sessions.find((s) => s.isActive)?.sessionName || sessions[0]?.sessionName || '');
     setSemester(semesters[0]?.semesterName || '');
     setInchargeName('');
@@ -125,8 +170,33 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
 
   const openEditModal = (inc: MajorIncharge) => {
     setEditing(inc);
-    setMajorSubjectId(inc.majorSubjectId);
-    setDepartmentId(inc.departmentId);
+    const existingMajors = getFormAssignedMajors(inc);
+    const resolvedIds = existingMajors
+      .map((em) => {
+        const byId = majorSubjects.find((m) => m.id === em.majorSubjectId);
+        if (byId) return byId.id;
+        const byCode = majorSubjects.find(
+          (m) => m.subjectCode.toUpperCase() === em.majorSubjectCode.toUpperCase()
+        );
+        return byCode?.id || '';
+      })
+      .filter(Boolean);
+    const finalIds =
+      resolvedIds.length > 0
+        ? Array.from(new Set(resolvedIds))
+        : inc.majorSubjectId
+          ? [inc.majorSubjectId]
+          : [];
+    const targetDeptId = inc.departmentId || '';
+    const spansOtherDept =
+      Boolean(targetDeptId) &&
+      finalIds.some((id) => {
+        const subj = majorSubjects.find((m) => m.id === id);
+        return subj && subj.departmentId !== targetDeptId;
+      });
+    setSelectedMajorIds(finalIds);
+    setDepartmentId(targetDeptId);
+    setShowAllDeptsInModal(spansOtherDept);
     setSession(inc.session);
     setSemester(inc.semester);
     setInchargeName(inc.inchargeName);
@@ -144,9 +214,9 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setModalError(null);
-    const major = majorSubjects.find((m) => m.id === majorSubjectId);
-    if (!major) {
-      setModalError('Select a valid Major Subject (MJC).');
+    const chosenMajors = majorSubjects.filter((m) => selectedMajorIds.includes(m.id));
+    if (chosenMajors.length === 0) {
+      setModalError('Select at least one Major Subject (MJC) to allot.');
       return;
     }
     if (!inchargeName.trim()) {
@@ -154,17 +224,27 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
       return;
     }
 
-    const dept = deptMap.get(departmentId || major.departmentId);
+    const primaryMajor = chosenMajors[0];
+    const assignedMajors: AssignedMajorSummary[] = chosenMajors.map((m) => ({
+      majorSubjectId: m.id,
+      majorSubjectCode: m.subjectCode,
+      majorSubjectName: m.subjectName,
+      departmentId: m.departmentId || undefined,
+      departmentName: m.departmentName || undefined,
+    }));
+    const dept = deptMap.get(departmentId || primaryMajor.departmentId);
+    const codeList = chosenMajors.map((m) => m.subjectCode).join(', ');
 
     try {
       setSaving(true);
       await saveMajorIncharge({
         id: editing?.id,
-        departmentId: departmentId || major.departmentId || '',
-        departmentName: dept?.name || major.departmentName || '',
-        majorSubjectId: major.id,
-        majorSubjectCode: major.subjectCode,
-        majorSubjectName: major.subjectName,
+        departmentId: departmentId || primaryMajor.departmentId || '',
+        departmentName: dept?.name || primaryMajor.departmentName || '',
+        majorSubjectId: primaryMajor.id,
+        majorSubjectCode: primaryMajor.subjectCode,
+        majorSubjectName: primaryMajor.subjectName,
+        assignedMajors,
         session,
         semester,
         inchargeName: inchargeName.trim(),
@@ -181,7 +261,7 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
       });
       setShowModal(false);
       setSuccessMsg(
-        `Saved Major Incharge "${inchargeName.trim()}" scoped strictly to ${major.subjectName} (${major.subjectCode}).`
+        `Saved Major Incharge "${inchargeName.trim()}" scoped to ${chosenMajors.length} Major(s): ${codeList}.`
       );
       await loadData();
     } catch (err: any) {
@@ -200,7 +280,7 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
         isRevoked: currentlyActive,
       });
       setSuccessMsg(
-        `${currentlyActive ? 'Revoked' : 'Activated'} access for ${inc.inchargeName} (${inc.majorSubjectCode}).`
+        `${currentlyActive ? 'Revoked' : 'Activated'} access for ${inc.inchargeName} (${formatAssignedMajorCodes(inc)}).`
       );
       await loadData();
     } catch (err: any) {
@@ -237,13 +317,19 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
   const filtered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     if (!q) return incharges;
-    return incharges.filter(
-      (i) =>
+    return incharges.filter((i) => {
+      const assigned = getFormAssignedMajors(i);
+      const matchesMajor = assigned.some(
+        (m) =>
+          m.majorSubjectCode.toLowerCase().includes(q) ||
+          m.majorSubjectName.toLowerCase().includes(q)
+      );
+      return (
         i.inchargeName.toLowerCase().includes(q) ||
-        i.majorSubjectCode.toLowerCase().includes(q) ||
-        i.majorSubjectName.toLowerCase().includes(q) ||
+        matchesMajor ||
         i.session.toLowerCase().includes(q)
-    );
+      );
+    });
   }, [incharges, searchTerm]);
 
   return (
@@ -257,8 +343,8 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
             </h2>
           </div>
           <p className="text-xs text-slate-400 mt-1 max-w-2xl">
-            Assign Major-specific faculty Incharges. Access tokens are validated server-side and strictly isolated to the assigned{' '}
-            <span className="text-slate-200 font-semibold">Major Subject + Session + Semester</span>.
+            Assign Major-specific faculty Incharges (one or multiple MJC subjects per Incharge). Access tokens are validated server-side and strictly isolated to the assigned{' '}
+            <span className="text-slate-200 font-semibold">Major Subjects + Session + Semester</span>.
           </p>
         </div>
 
@@ -354,8 +440,16 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
                         </div>
                       </td>
                       <td className="py-3 px-4">
-                        <div className="font-semibold text-indigo-300">
-                          {inc.majorSubjectName} ({inc.majorSubjectCode})
+                        <div className="flex flex-wrap gap-1 mb-1">
+                          {getFormAssignedMajors(inc).map((m) => (
+                            <span
+                              key={m.majorSubjectCode}
+                              title={m.majorSubjectName}
+                              className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-mono font-bold text-indigo-300"
+                            >
+                              {m.majorSubjectCode}
+                            </span>
+                          ))}
                         </div>
                         <div className="text-[11px] text-slate-400">
                           {inc.session} • {inc.semester} • {inc.departmentName}
@@ -536,46 +630,60 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                    Major Subject (MJC) *
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-[11px] font-bold uppercase text-slate-300">
+                    Department / Counter *
                   </label>
-                  <select
-                    required
-                    value={majorSubjectId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setMajorSubjectId(nextId);
-                      const found = majorSubjects.find((m) => m.id === nextId);
-                      if (found?.departmentId) setDepartmentId(found.departmentId);
-                    }}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
-                  >
-                    {majorSubjects.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.subjectName} ({m.subjectCode})
-                      </option>
-                    ))}
-                  </select>
+                  {departmentId && (
+                    <label className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-indigo-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showAllDeptsInModal}
+                        onChange={(e) => setShowAllDeptsInModal(e.target.checked)}
+                      />
+                      <span>Show all departments</span>
+                    </label>
+                  )}
                 </div>
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                    Department
-                  </label>
-                  <select
-                    value={departmentId}
-                    onChange={(e) => setDepartmentId(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
-                  >
-                    {departments.map((d) => (
+                <select
+                  value={departmentId}
+                  onChange={(e) => applyDepartmentSelection(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
+                >
+                  <option value="">All Departments (Mix across Departments)</option>
+                  {departments.map((d) => {
+                    const count = mjcCountByDept.get(d.id) || 0;
+                    return (
                       <option key={d.id} value={d.id}>
-                        {d.name}
+                        {d.code ? `${d.code} — ` : ''}
+                        {d.name} ({count} MJC)
                       </option>
-                    ))}
-                  </select>
-                </div>
+                    );
+                  })}
+                </select>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Selecting a department automatically selects all its Major (MJC) subjects.
+                </p>
               </div>
+
+              <MultiMajorPicker
+                majorSubjects={pickerMajorSubjects}
+                selectedIds={selectedMajorIds}
+                onChange={(nextIds) => {
+                  setSelectedMajorIds(nextIds);
+                  if (!departmentId && nextIds.length > 0) {
+                    const first = majorSubjects.find((m) => m.id === nextIds[0]);
+                    if (first?.departmentId) setDepartmentId(first.departmentId);
+                  }
+                }}
+                label="Allotted Major Subjects (MJC) *"
+                helperText={
+                  departmentId && !showAllDeptsInModal
+                    ? 'Showing MJC subjects for the selected Department. Tick "Show all departments" above to mix subjects.'
+                    : 'You can allot one or multiple Major subjects to this Incharge.'
+                }
+              />
 
               <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
                 <span className="text-[11px] font-bold uppercase text-slate-300 block">
@@ -664,7 +772,9 @@ export const MajorInchargeModule: React.FC<MajorInchargeModuleProps> = ({ depart
                 <h3 className="text-base font-bold text-slate-100">Regenerate Access Token?</h3>
                 <p className="text-xs text-slate-300 mt-1">
                   Incharge: <strong>{pendingRegenIncharge.inchargeName}</strong>{' '}
-                  <span className="font-mono text-indigo-400">({pendingRegenIncharge.majorSubjectCode})</span>
+                  <span className="font-mono text-indigo-400">
+                    ({formatAssignedMajorCodes(pendingRegenIncharge)})
+                  </span>
                 </p>
                 <p className="text-xs text-slate-400 mt-2 leading-relaxed">
                   The previous access token will immediately stop working.

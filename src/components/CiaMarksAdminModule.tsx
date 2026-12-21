@@ -22,6 +22,7 @@ import {
 import type {
   AcademicSemester,
   AcademicSession,
+  AssignedMajorSummary,
   CiaForm,
   Department,
   MajorIncharge,
@@ -40,6 +41,11 @@ import {
   saveCiaMarksAdmin,
   unlockCiaFormAdmin,
 } from '../services/ciaService';
+import {
+  MultiMajorPicker,
+  formatAssignedMajorCodes,
+  getFormAssignedMajors,
+} from './MultiMajorPicker';
 
 interface CiaMarksAdminModuleProps {
   departments: Department[];
@@ -75,6 +81,7 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
   // Marks sheet input state keyed by `${rollNumber}__${subjectCode}`
   const [cellMap, setCellMap] = useState<Record<string, MarkCellDraft>>({});
   const [searchTerm, setSearchTerm] = useState('');
+  const [majorFilter, setMajorFilter] = useState<string>('ALL');
   const [gatingFilter, setGatingFilter] = useState<'ALL' | 'UNLOCKED' | 'LOCKED' | 'MISMATCH'>('ALL');
   const [savingMarks, setSavingMarks] = useState(false);
 
@@ -83,7 +90,9 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
   const [newTitle, setNewTitle] = useState('');
   const [newSession, setNewSession] = useState('');
   const [newSemester, setNewSemester] = useState('');
-  const [newMajorId, setNewMajorId] = useState('');
+  const [newDepartmentId, setNewDepartmentId] = useState('');
+  const [showAllDeptsInCreate, setShowAllDeptsInCreate] = useState(false);
+  const [newMajorIds, setNewMajorIds] = useState<string[]>([]);
   const [newTargetSubjectCode, setNewTargetSubjectCode] = useState('');
   const [newMaxMarks, setNewMaxMarks] = useState(30);
   const [newMinPassing, setNewMinPassing] = useState(12);
@@ -91,6 +100,12 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
   const [newInchargeId, setNewInchargeId] = useState('');
   const [newExpiresAt, setNewExpiresAt] = useState('');
   const [creatingForm, setCreatingForm] = useState(false);
+  const [lastCreatedCiaLink, setLastCreatedCiaLink] = useState<{
+    title: string;
+    url: string;
+    token: string;
+  } | null>(null);
+  const [copiedBanner, setCopiedBanner] = useState(false);
 
   // Unlock reason modal
   const [showUnlockModal, setShowUnlockModal] = useState(false);
@@ -180,6 +195,7 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
   };
 
   useEffect(() => {
+    setMajorFilter('ALL');
     if (selectedFormId) {
       loadFormDetails(selectedFormId);
     }
@@ -193,15 +209,61 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
     [masterSubjects]
   );
 
+  const mjcCountByDept = useMemo(() => {
+    const counts = new Map<string, number>();
+    majorSubjects.forEach((m) => {
+      if (!m.departmentId) return;
+      counts.set(m.departmentId, (counts.get(m.departmentId) || 0) + 1);
+    });
+    return counts;
+  }, [majorSubjects]);
+
+  const pickerMajorSubjects = useMemo(() => {
+    if (!newDepartmentId || showAllDeptsInCreate) return majorSubjects;
+    return majorSubjects.filter((m) => m.departmentId === newDepartmentId);
+  }, [majorSubjects, newDepartmentId, showAllDeptsInCreate]);
+
+  const applyDepartmentSelection = (deptId: string) => {
+    setNewDepartmentId(deptId);
+    setShowAllDeptsInCreate(false);
+    if (deptId) {
+      const deptMajors = majorSubjects.filter((m) => m.departmentId === deptId);
+      setNewMajorIds(deptMajors.map((m) => m.id));
+    }
+  };
+
   const selectedForm = portalPayload?.form || forms.find((f) => f.id === selectedFormId) || null;
+  const selectedFormMajors = useMemo(
+    () => (selectedForm ? getFormAssignedMajors(selectedForm) : []),
+    [selectedForm]
+  );
 
   const handleCreateForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    const major = majorSubjects.find((m) => m.id === newMajorId);
-    if (!major) {
-      setError('Select a Major Subject (MJC) for the CIA form.');
+    const chosenMajors = majorSubjects.filter((m) => newMajorIds.includes(m.id));
+    if (chosenMajors.length === 0) {
+      setError('Select at least one Major Subject (MJC) for the CIA form.');
       return;
     }
+    const primaryMajor = chosenMajors[0];
+    const selectedDept = departments.find((d) => d.id === newDepartmentId);
+    const deptDisplayName = selectedDept
+      ? selectedDept.code
+        ? `${selectedDept.code} — ${selectedDept.name}`
+        : selectedDept.name
+      : '';
+    const assignedMajors: AssignedMajorSummary[] = chosenMajors.map((m) => ({
+      majorSubjectId: m.id,
+      majorSubjectCode: m.subjectCode,
+      majorSubjectName: m.subjectName,
+      departmentId: m.departmentId || undefined,
+      departmentName: m.departmentName || undefined,
+    }));
+    const defaultTitle = selectedDept
+      ? `CIA Marks — ${deptDisplayName} • ${newSemester}`
+      : chosenMajors.length === 1
+        ? `CIA Marks — ${primaryMajor.subjectName} (${primaryMajor.subjectCode}) • ${newSemester}`
+        : `CIA Marks — ${chosenMajors.map((m) => m.subjectCode).join(', ')} • ${newSemester}`;
     const targetSubj = masterSubjects.find(
       (s) => s.subjectCode.toUpperCase() === newTargetSubjectCode.toUpperCase()
     );
@@ -211,16 +273,15 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
       setCreatingForm(true);
       setError(null);
       const created = await saveCiaForm({
-        title:
-          newTitle.trim() ||
-          `CIA Marks — ${major.subjectName} (${major.subjectCode}) • ${newSemester}`,
+        title: newTitle.trim() || defaultTitle,
         session: newSession,
         semester: newSemester,
-        departmentId: major.departmentId || '',
-        departmentName: major.departmentName || '',
-        majorSubjectId: major.id,
-        majorSubjectCode: major.subjectCode,
-        majorSubjectName: major.subjectName,
+        departmentId: selectedDept?.id || primaryMajor.departmentId || '',
+        departmentName: selectedDept?.name || primaryMajor.departmentName || '',
+        majorSubjectId: primaryMajor.id,
+        majorSubjectCode: primaryMajor.subjectCode,
+        majorSubjectName: primaryMajor.subjectName,
+        assignedMajors,
         targetSubjectCode: targetSubj?.subjectCode || undefined,
         targetSubjectName: targetSubj?.subjectName || undefined,
         subjectType: targetSubj?.subjectType || undefined,
@@ -234,8 +295,18 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
           ? new Date(`${newExpiresAt}T23:59:59`).toISOString()
           : undefined,
       });
+      const shareUrl = `${window.location.origin}/?mode=cia&token=${encodeURIComponent(
+        created.accessToken
+      )}`;
       setShowCreateModal(false);
       setNewTitle('');
+      setNewInchargeId('');
+      setLastCreatedCiaLink({
+        title: created.title,
+        url: shareUrl,
+        token: created.accessToken,
+      });
+      setCopiedBanner(false);
       setSuccessMsg(`Created CIA Form "${created.title}".`);
       await loadBase();
       setSelectedFormId(created.id);
@@ -409,6 +480,9 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
     if (!portalPayload) return [];
     const q = searchTerm.trim().toLowerCase();
     return portalPayload.students.filter((std) => {
+      if (majorFilter !== 'ALL' && std.majorSubjectCode.toUpperCase() !== majorFilter.toUpperCase()) {
+        return false;
+      }
       const gate = portalPayload.gatingByStudent[std.id];
       const isUnlocked = Boolean(gate?.isSubjectUpdateSubmitted);
       const hasMismatch = portalPayload.marks.some(
@@ -420,12 +494,13 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
       if (q) {
         return (
           std.rollNumber.toLowerCase().includes(q) ||
-          std.studentName.toLowerCase().includes(q)
+          std.studentName.toLowerCase().includes(q) ||
+          std.majorSubjectCode.toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [portalPayload, searchTerm, gatingFilter]);
+  }, [portalPayload, searchTerm, gatingFilter, majorFilter]);
 
   const markMap = useMemo(() => {
     const map = new Map<string, (typeof portalPayload extends null ? never : NonNullable<typeof portalPayload>['marks'][number])>();
@@ -458,7 +533,25 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
         <button
           type="button"
           onClick={() => {
-            setNewMajorId(majorSubjects[0]?.id || '');
+            const defaultDept =
+              departments.find((d) => (mjcCountByDept.get(d.id) || 0) > 0) || departments[0];
+            if (defaultDept) {
+              setNewDepartmentId(defaultDept.id);
+              setShowAllDeptsInCreate(false);
+              const deptMajors = majorSubjects.filter((m) => m.departmentId === defaultDept.id);
+              setNewMajorIds(
+                deptMajors.length > 0
+                  ? deptMajors.map((m) => m.id)
+                  : majorSubjects[0]
+                    ? [majorSubjects[0].id]
+                    : []
+              );
+            } else {
+              setNewDepartmentId('');
+              setShowAllDeptsInCreate(true);
+              setNewMajorIds(majorSubjects[0] ? [majorSubjects[0].id] : []);
+            }
+            setNewInchargeId('');
             setShowCreateModal(true);
           }}
           disabled={majorSubjects.length === 0}
@@ -498,6 +591,61 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
         </div>
       )}
 
+      {lastCreatedCiaLink && (
+        <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/40 shadow-lg space-y-2.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-2 text-emerald-300 text-xs font-bold">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>Shareable CIA Marks Link Ready</span>
+              </div>
+              <p className="text-xs text-slate-200 font-semibold truncate">
+                {lastCreatedCiaLink.title}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLastCreatedCiaLink(null)}
+              className="text-slate-400 hover:text-slate-200 shrink-0 cursor-pointer"
+              aria-label="Dismiss shareable CIA link"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <input
+              type="text"
+              readOnly
+              value={lastCreatedCiaLink.url}
+              onFocus={(e) => e.currentTarget.select()}
+              className="flex-1 px-3 py-2 bg-slate-950 border border-emerald-500/30 rounded-xl text-[11px] font-mono text-emerald-200"
+            />
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(lastCreatedCiaLink.url);
+                  setCopiedBanner(true);
+                  setTimeout(() => setCopiedBanner(false), 2000);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+              >
+                {copiedBanner ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedBanner ? 'Copied!' : 'Copy Link'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenPublicPreview(lastCreatedCiaLink.token)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-cyan-500/30 cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Open Incharge Portal</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Form Selector & Controls */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -515,7 +663,7 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
               ) : (
                 forms.map((f) => (
                   <option key={f.id} value={f.id}>
-                    {f.title} — [FM: {f.maxMarks} • Pass: {f.minPassingMarks} •{' '}
+                    {f.title} — [MJC: {formatAssignedMajorCodes(f)} • FM: {f.maxMarks} • Pass: {f.minPassingMarks} •{' '}
                     {f.targetSubjectCode || 'All Confirmed Subjects'}]
                   </option>
                 ))
@@ -597,6 +745,21 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
                   className="w-full pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-200"
                 />
               </div>
+
+              {selectedFormMajors.length > 1 && (
+                <select
+                  value={majorFilter}
+                  onChange={(e) => setMajorFilter(e.target.value)}
+                  className="px-2.5 py-1.5 bg-slate-950 border border-indigo-500/40 rounded-lg text-xs text-indigo-200 font-semibold"
+                >
+                  <option value="ALL">All Allotted Majors ({selectedFormMajors.length})</option>
+                  {selectedFormMajors.map((m) => (
+                    <option key={m.majorSubjectCode} value={m.majorSubjectCode}>
+                      {m.majorSubjectCode} — {m.majorSubjectName}
+                    </option>
+                  ))}
+                </select>
+              )}
 
               <select
                 value={gatingFilter}
@@ -742,7 +905,12 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
                             {std.rollNumber}
                           </td>
                           <td className="py-3 px-4 text-slate-200 font-semibold">
-                            {std.studentName}
+                            <div>{std.studentName}</div>
+                            {selectedFormMajors.length > 1 && (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[9px] font-mono font-bold text-indigo-300">
+                                {std.majorSubjectCode}
+                              </span>
+                            )}
                           </td>
                           <td colSpan={5} className="py-3 px-4">
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-xs font-semibold">
@@ -776,7 +944,12 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
                             {std.rollNumber}
                           </td>
                           <td className="py-2.5 px-4 font-semibold text-slate-100">
-                            {std.studentName}
+                            <div>{std.studentName}</div>
+                            {selectedFormMajors.length > 1 && (
+                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[9px] font-mono font-bold text-indigo-300">
+                                {std.majorSubjectCode}
+                              </span>
+                            )}
                           </td>
                           <td className="py-2.5 px-4">
                             <div className="flex items-center gap-1.5 flex-wrap">
@@ -939,22 +1112,53 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                  Major Subject (MJC) *
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-[11px] font-bold uppercase text-slate-300">
+                    Department / Counter *
+                  </label>
+                  {newDepartmentId && (
+                    <label className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-emerald-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showAllDeptsInCreate}
+                        onChange={(e) => setShowAllDeptsInCreate(e.target.checked)}
+                      />
+                      <span>Show all departments</span>
+                    </label>
+                  )}
+                </div>
                 <select
-                  required
-                  value={newMajorId}
-                  onChange={(e) => setNewMajorId(e.target.value)}
+                  value={newDepartmentId}
+                  onChange={(e) => applyDepartmentSelection(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
                 >
-                  {majorSubjects.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.subjectName} ({m.subjectCode})
-                    </option>
-                  ))}
+                  <option value="">All Departments (Mix across Departments)</option>
+                  {departments.map((d) => {
+                    const count = mjcCountByDept.get(d.id) || 0;
+                    return (
+                      <option key={d.id} value={d.id}>
+                        {d.code ? `${d.code} — ` : ''}
+                        {d.name} ({count} MJC)
+                      </option>
+                    );
+                  })}
                 </select>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Selecting a department automatically selects all its Major (MJC) subjects.
+                </p>
               </div>
+
+              <MultiMajorPicker
+                majorSubjects={pickerMajorSubjects}
+                selectedIds={newMajorIds}
+                onChange={setNewMajorIds}
+                label="Allotted Major Subjects (MJC) *"
+                helperText={
+                  newDepartmentId && !showAllDeptsInCreate
+                    ? 'Showing MJC subjects for the selected Department. Tick "Show all departments" above to mix subjects.'
+                    : 'Select one or multiple Major subjects to include in this CIA form.'
+                }
+              />
 
               <div>
                 <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
@@ -1020,13 +1224,42 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
                   </label>
                   <select
                     value={newInchargeId}
-                    onChange={(e) => setNewInchargeId(e.target.value)}
+                    onChange={(e) => {
+                      const nextIncId = e.target.value;
+                      setNewInchargeId(nextIncId);
+                      const chosenInc = incharges.find((i) => i.id === nextIncId);
+                      if (chosenInc) {
+                        const incMajors = getFormAssignedMajors(chosenInc);
+                        const matchedIds = incMajors
+                          .map((im) => {
+                            const byId = majorSubjects.find((m) => m.id === im.majorSubjectId);
+                            if (byId) return byId.id;
+                            return majorSubjects.find(
+                              (m) => m.subjectCode.toUpperCase() === im.majorSubjectCode.toUpperCase()
+                            )?.id || '';
+                          })
+                          .filter(Boolean);
+                        if (matchedIds.length > 0) {
+                          const uniqueIds = Array.from(new Set(matchedIds));
+                          setNewMajorIds(uniqueIds);
+                          if (
+                            newDepartmentId &&
+                            uniqueIds.some((id) => {
+                              const subj = majorSubjects.find((m) => m.id === id);
+                              return subj && subj.departmentId !== newDepartmentId;
+                            })
+                          ) {
+                            setShowAllDeptsInCreate(true);
+                          }
+                        }
+                      }
+                    }}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
                   >
                     <option value="">Any / Admin Managed</option>
                     {incharges.map((inc) => (
                       <option key={inc.id} value={inc.id}>
-                        {inc.inchargeName} ({inc.majorSubjectCode})
+                        {inc.inchargeName} ({formatAssignedMajorCodes(inc)})
                       </option>
                     ))}
                   </select>

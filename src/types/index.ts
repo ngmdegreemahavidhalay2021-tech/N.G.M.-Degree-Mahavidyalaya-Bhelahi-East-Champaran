@@ -654,6 +654,14 @@ export interface MajorInchargePermissions {
   viewReports?: boolean;
 }
 
+export interface AssignedMajorSummary {
+  majorSubjectId: string;
+  majorSubjectCode: string;
+  majorSubjectName: string;
+  departmentId?: string;
+  departmentName?: string;
+}
+
 export interface MajorIncharge {
   id: string;
   inchargeName: string;
@@ -665,6 +673,7 @@ export interface MajorIncharge {
   majorSubjectId: string;
   majorSubjectCode: string;
   majorSubjectName: string;
+  assignedMajors?: AssignedMajorSummary[];
   session: string;
   semester: string;
   permissions: MajorInchargePermissions;
@@ -725,6 +734,7 @@ export interface NepSubjectUpdateForm {
   majorSubjectId: string;
   majorSubjectCode: string;
   majorSubjectName: string;
+  assignedMajors?: AssignedMajorSummary[];
   inchargeId?: string;
   inchargeName: string;
   inchargeEmail?: string;
@@ -784,6 +794,7 @@ export interface CiaForm {
   majorSubjectId: string;
   majorSubjectCode: string;
   majorSubjectName: string;
+  assignedMajors?: AssignedMajorSummary[];
   subjectType?: SubjectType;
   targetSubjectId?: string;
   targetSubjectCode?: string;

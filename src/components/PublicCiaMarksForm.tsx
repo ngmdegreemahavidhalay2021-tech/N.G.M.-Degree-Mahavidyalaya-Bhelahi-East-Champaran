@@ -21,6 +21,10 @@ import {
   parseCiaImportExcelFile,
   savePublicCiaMarksByToken,
 } from '../services/ciaService';
+import {
+  formatAssignedMajorCodes,
+  getFormAssignedMajors,
+} from './MultiMajorPicker';
 
 interface PublicCiaMarksFormProps {
   token: string;
@@ -44,6 +48,7 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
   const [payload, setPayload] = useState<CiaPortalPayload | null>(null);
   const [cellMap, setCellMap] = useState<Record<string, MarkCellDraft>>({});
   const [searchTerm, setSearchTerm] = useState('');
+  const [majorFilter, setMajorFilter] = useState<string>('ALL');
   const [saving, setSaving] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -166,15 +171,26 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
     }
   };
 
+  const formMajors = useMemo(
+    () => (payload?.form ? getFormAssignedMajors(payload.form) : []),
+    [payload?.form]
+  );
+
   const filteredStudents = useMemo(() => {
     if (!payload) return [];
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return payload.students;
-    return payload.students.filter(
-      (s) =>
-        s.rollNumber.toLowerCase().includes(q) || s.studentName.toLowerCase().includes(q)
-    );
-  }, [payload, searchTerm]);
+    return payload.students.filter((s) => {
+      if (majorFilter !== 'ALL' && s.majorSubjectCode.toUpperCase() !== majorFilter.toUpperCase()) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.rollNumber.toLowerCase().includes(q) ||
+        s.studentName.toLowerCase().includes(q) ||
+        s.majorSubjectCode.toLowerCase().includes(q)
+      );
+    });
+  }, [payload, searchTerm, majorFilter]);
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -259,7 +275,13 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
             </div>
             <h1 className="text-xl font-bold text-slate-100">{form.title}</h1>
             <p className="text-xs text-slate-400">
-              Major: <strong className="text-indigo-300">{form.majorSubjectName} ({form.majorSubjectCode})</strong> • Session:{' '}
+              Major:{' '}
+              <strong className="text-indigo-300">
+                {formMajors.length > 1
+                  ? formatAssignedMajorCodes(form)
+                  : `${form.majorSubjectName} (${form.majorSubjectCode})`}
+              </strong>{' '}
+              • Session:{' '}
               <strong className="font-mono">{form.session}</strong> • {form.semester} • Full Marks:{' '}
               <strong className="font-mono text-emerald-300">{form.maxMarks}</strong> (Pass: {form.minPassingMarks})
             </p>
@@ -293,15 +315,32 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
         )}
 
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="relative w-full lg:w-72">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search roll number or student..."
-              className="w-full pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-200"
-            />
+          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+            <div className="relative w-full sm:w-64">
+              <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Search roll number or student..."
+                className="w-full pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-200"
+              />
+            </div>
+
+            {formMajors.length > 1 && (
+              <select
+                value={majorFilter}
+                onChange={(e) => setMajorFilter(e.target.value)}
+                className="px-2.5 py-1.5 bg-slate-950 border border-indigo-500/40 rounded-lg text-xs text-indigo-200 font-semibold"
+              >
+                <option value="ALL">All Allotted Majors ({formMajors.length})</option>
+                {formMajors.map((m) => (
+                  <option key={m.majorSubjectCode} value={m.majorSubjectCode}>
+                    {m.majorSubjectCode} — {m.majorSubjectName}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -404,7 +443,12 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
                           {std.rollNumber}
                         </td>
                         <td className="py-3 px-4 font-semibold text-slate-200">
-                          {std.studentName}
+                          <div>{std.studentName}</div>
+                          {formMajors.length > 1 && (
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[9px] font-mono font-bold text-indigo-300">
+                              {std.majorSubjectCode}
+                            </span>
+                          )}
                         </td>
                         <td colSpan={5} className="py-3 px-4">
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-xs font-semibold">
@@ -437,7 +481,12 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
                           {std.rollNumber}
                         </td>
                         <td className="py-2.5 px-4 font-semibold text-slate-100">
-                          {std.studentName}
+                          <div>{std.studentName}</div>
+                          {formMajors.length > 1 && (
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[9px] font-mono font-bold text-indigo-300">
+                              {std.majorSubjectCode}
+                            </span>
+                          )}
                         </td>
                         <td className="py-2.5 px-4">
                           <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 font-mono text-[10px] font-bold mr-1.5">

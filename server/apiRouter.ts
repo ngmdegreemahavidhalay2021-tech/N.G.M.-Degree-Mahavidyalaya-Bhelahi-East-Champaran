@@ -43,11 +43,13 @@ import {
   deleteMasterSubjectServer,
   listNepEligibilityRulesServer,
   upsertNepEligibilityRuleServer,
+  bulkUpsertNepEligibilityRulesServer,
   deleteNepEligibilityRuleServer,
   listMajorInchargesServer,
   upsertMajorInchargeServer,
   listNepStudentEnrollmentsServer,
   upsertNepStudentEnrollmentsBatchServer,
+  deleteNepStudentEnrollmentServer,
   listSubjectUpdateFormsServer,
   createOrUpdateSubjectUpdateFormServer,
   getSubjectUpdatePortalPayloadByTokenServer,
@@ -65,7 +67,7 @@ import {
 
 export const apiRouter = express.Router();
 
-apiRouter.use(express.json());
+apiRouter.use(express.json({ limit: '15mb' }));
 
 // Pre-middleware to guarantee response helpers exist in all environments (Vite connect middleware / Vercel serverless)
 apiRouter.use((_req: any, res: any, next: any) => {
@@ -1491,6 +1493,21 @@ apiRouter.post(
   }
 );
 
+apiRouter.post(
+  ['/admin/nep/eligibility-rules/bulk', '/api/admin/nep/eligibility-rules/bulk'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      const result = await bulkUpsertNepEligibilityRulesServer(req.body || {}, admin.username);
+      return res.json({ success: true, ...result });
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to bulk import eligibility rules';
+      return res.status(400).json({ error: msg, message: msg });
+    }
+  }
+);
+
 apiRouter.delete(
   ['/admin/nep/eligibility-rules/:id', '/api/admin/nep/eligibility-rules/:id'],
   async (req: Request, res: Response): Promise<any> => {
@@ -1539,11 +1556,16 @@ apiRouter.get(
     try {
       const admin = await requireVerifiedAdmin(req, res);
       if (!admin) return;
+      const rawCodes = typeof req.query.majorSubjectCodes === 'string' ? req.query.majorSubjectCodes : '';
+      const majorSubjectCodes = rawCodes
+        ? rawCodes.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
       const enrollments = await listNepStudentEnrollmentsServer({
         session: typeof req.query.session === 'string' ? req.query.session : undefined,
         semester: typeof req.query.semester === 'string' ? req.query.semester : undefined,
         departmentId: typeof req.query.departmentId === 'string' ? req.query.departmentId : undefined,
         majorSubjectCode: typeof req.query.majorSubjectCode === 'string' ? req.query.majorSubjectCode : undefined,
+        majorSubjectCodes,
       });
       return res.json({ success: true, enrollments });
     } catch (err: any) {
@@ -1563,6 +1585,22 @@ apiRouter.post(
       return res.json({ success: true, ...result });
     } catch (err: any) {
       return res.status(400).json({ error: err?.message || 'Failed to sync NEP enrollments' });
+    }
+  }
+);
+
+apiRouter.delete(
+  ['/admin/nep/enrollments/:id', '/api/admin/nep/enrollments/:id'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      await deleteNepStudentEnrollmentServer(String(req.params.id || ''), admin.username);
+      return res.json({ success: true });
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to delete NEP student profile';
+      const status = msg.toLowerCase().includes('cannot delete') ? 409 : 400;
+      return res.status(status).json({ error: msg });
     }
   }
 );

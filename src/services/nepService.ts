@@ -115,6 +115,57 @@ export async function saveNepEligibilityRule(payload: {
   return data.rule;
 }
 
+export async function bulkSaveNepEligibilityRules(payload: {
+  rules: Array<{
+    session: string;
+    semester: string;
+    departmentId?: string;
+    departmentName?: string;
+    majorSubjectId?: string;
+    majorSubjectCode: string;
+    majorSubjectName?: string;
+    subjectType: string;
+    allowedSubjects: AllowedSubjectSummary[];
+    minSelect?: number;
+    maxSelect?: number;
+    isActive?: boolean;
+    notes?: string;
+  }>;
+  mergeExisting?: boolean;
+}): Promise<{
+  savedCount: number;
+  createdCount: number;
+  updatedCount: number;
+  rules: NepEligibilityRule[];
+}> {
+  const CHUNK_SIZE = 40;
+  let savedCount = 0;
+  let createdCount = 0;
+  let updatedCount = 0;
+  const allRules: NepEligibilityRule[] = [];
+
+  for (let i = 0; i < payload.rules.length; i += CHUNK_SIZE) {
+    const chunk = payload.rules.slice(i, i + CHUNK_SIZE);
+    const res = await adminFetch('/api/admin/nep/eligibility-rules/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ rules: chunk, mergeExisting: payload.mergeExisting }),
+    });
+    const data = await parseApiJson<{
+      savedCount: number;
+      createdCount: number;
+      updatedCount: number;
+      rules: NepEligibilityRule[];
+    }>(res);
+    savedCount += data.savedCount || 0;
+    createdCount += data.createdCount || 0;
+    updatedCount += data.updatedCount || 0;
+    if (Array.isArray(data.rules)) allRules.push(...data.rules);
+  }
+
+  invalidateCrossModuleCaches(['nepRules', 'subjectUpdate']);
+  return { savedCount, createdCount, updatedCount, rules: allRules };
+}
+
 export async function deleteNepEligibilityRule(id: string): Promise<void> {
   const res = await adminFetch(`/api/admin/nep/eligibility-rules/${encodeURIComponent(id)}`, {
     method: 'DELETE',
@@ -150,12 +201,16 @@ export async function getNepStudentEnrollments(filters?: {
   semester?: string;
   departmentId?: string;
   majorSubjectCode?: string;
+  majorSubjectCodes?: string[];
 }): Promise<NepStudentEnrollment[]> {
   const params = new URLSearchParams();
   if (filters?.session) params.set('session', filters.session);
   if (filters?.semester) params.set('semester', filters.semester);
   if (filters?.departmentId) params.set('departmentId', filters.departmentId);
   if (filters?.majorSubjectCode) params.set('majorSubjectCode', filters.majorSubjectCode);
+  if (filters?.majorSubjectCodes && filters.majorSubjectCodes.length > 0) {
+    params.set('majorSubjectCodes', filters.majorSubjectCodes.join(','));
+  }
   const qs = params.toString();
   const res = await adminFetch(`/api/admin/nep/enrollments${qs ? `?${qs}` : ''}`);
   const data = await parseApiJson<{ enrollments: NepStudentEnrollment[] }>(res);
@@ -177,19 +232,49 @@ export async function syncNepStudentEnrollmentsBatch(
     majorSubjectName: string;
     sourceStudentId?: string;
     sourcePaperStudentId?: string;
-  }>
+    selectedSubjects?: Record<string, NepSubjectSelectionItem[]>;
+    subjectUpdateStatus?: 'pending' | 'draft' | 'submitted';
+  }>,
+  onProgress?: (done: number, total: number) => void
 ): Promise<{ upsertedCount: number; createdCount: number; updatedCount: number }> {
-  const res = await adminFetch('/api/admin/nep/enrollments/sync', {
-    method: 'POST',
-    body: JSON.stringify({ items }),
-  });
-  const data = await parseApiJson<{
-    upsertedCount: number;
-    createdCount: number;
-    updatedCount: number;
-  }>(res);
+  if (items.length === 0) {
+    return { upsertedCount: 0, createdCount: 0, updatedCount: 0 };
+  }
+
+  const CHUNK_SIZE = 200;
+  let upsertedCount = 0;
+  let createdCount = 0;
+  let updatedCount = 0;
+
+  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+    const chunk = items.slice(i, i + CHUNK_SIZE);
+    const res = await adminFetch('/api/admin/nep/enrollments/sync', {
+      method: 'POST',
+      body: JSON.stringify({ items: chunk }),
+    });
+    const data = await parseApiJson<{
+      upsertedCount: number;
+      createdCount: number;
+      updatedCount: number;
+    }>(res);
+    upsertedCount += data.upsertedCount || 0;
+    createdCount += data.createdCount || 0;
+    updatedCount += data.updatedCount || 0;
+    if (onProgress) {
+      onProgress(Math.min(i + chunk.length, items.length), items.length);
+    }
+  }
+
   invalidateCrossModuleCaches(['subjectUpdate', 'ciaMarks']);
-  return data;
+  return { upsertedCount, createdCount, updatedCount };
+}
+
+export async function deleteNepStudentEnrollment(id: string): Promise<void> {
+  const res = await adminFetch(`/api/admin/nep/enrollments/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  await parseApiJson<{ success: boolean }>(res);
+  invalidateCrossModuleCaches(['subjectUpdate', 'ciaMarks']);
 }
 
 // ==================== SUBJECT UPDATE FORMS & SCOPED PORTAL ====================

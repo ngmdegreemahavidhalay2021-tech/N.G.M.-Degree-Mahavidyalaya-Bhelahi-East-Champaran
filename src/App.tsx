@@ -44,6 +44,7 @@ import { ReportsAndDataModule, ReportsDataTab } from './components/ReportsAndDat
 import { SettingsModule, SettingsTab } from './components/SettingsModule';
 import { MajorSubjectConfigModule } from './components/MajorSubjectConfigModule';
 import { SubjectUpdateAdminModule } from './components/SubjectUpdateAdminModule';
+import { NepStudentManagerModule } from './components/NepStudentManagerModule';
 import { CiaMarksAdminModule } from './components/CiaMarksAdminModule';
 import { PublicSubjectUpdateForm } from './components/PublicSubjectUpdateForm';
 import { PublicCiaMarksForm } from './components/PublicCiaMarksForm';
@@ -869,6 +870,14 @@ export default function App() {
           {/* MAJOR-WISE NEP SUBJECT CONFIGURATION */}
           {activeModule === 'major-config' && (
             <MajorSubjectConfigModule departments={departments} />
+          )}
+
+          {/* SEPARATE SUBJECT UPDATE (NEP) STUDENT ROSTER & EXCEL UPLOAD */}
+          {activeModule === 'nep-students' && (
+            <NepStudentManagerModule
+              departments={departments}
+              onGoToSubjectUpdate={() => setActiveModule('subject-update')}
+            />
           )}
 
           {/* SEPARATE MAJOR-WISE SUBJECT UPDATE MANAGEMENT */}

@@ -19,11 +19,14 @@ import {
   UserPlus,
   X,
   RefreshCw,
+  FileSpreadsheet,
 } from 'lucide-react';
 import type {
   AcademicSemester,
   AcademicSession,
+  AssignedMajorSummary,
   Department,
+  DynamicSubjectType,
   MajorIncharge,
   MasterSubject,
   NepEligibilityRule,
@@ -32,7 +35,11 @@ import type {
   NepSubjectUpdateForm,
   Student,
 } from '../types';
-import { getAcademicSemesters, getAcademicSessions } from '../services/collegeService';
+import {
+  getAcademicSemesters,
+  getAcademicSessions,
+  getSubjectTypes,
+} from '../services/collegeService';
 import {
   getMajorIncharges,
   getMasterSubjects,
@@ -44,6 +51,13 @@ import {
   syncNepStudentEnrollmentsBatch,
   unlockSubjectUpdateFormAdmin,
 } from '../services/nepService';
+import {
+  MultiMajorPicker,
+  formatAssignedMajorCodes,
+  getFormAssignedMajors,
+} from './MultiMajorPicker';
+import { SubjectCombinationImportModal } from './SubjectCombinationImportModal';
+import { NepStudentExcelImportModal } from './NepStudentExcelImportModal';
 
 interface SubjectUpdateAdminModuleProps {
   departments: Department[];
@@ -72,6 +86,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
   // Filters
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'pending' | 'draft' | 'submitted' | 'verified'>('ALL');
+  const [majorFilter, setMajorFilter] = useState<string>('ALL');
   const [copiedFormId, setCopiedFormId] = useState<string | null>(null);
 
   // Create Form Modal
@@ -79,10 +94,18 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
   const [newFormTitle, setNewFormTitle] = useState('');
   const [newFormSession, setNewFormSession] = useState('');
   const [newFormSemester, setNewFormSemester] = useState('');
-  const [newFormMajorId, setNewFormMajorId] = useState('');
+  const [newFormDepartmentId, setNewFormDepartmentId] = useState('');
+  const [showAllDeptsInCreate, setShowAllDeptsInCreate] = useState(false);
+  const [newFormMajorIds, setNewFormMajorIds] = useState<string[]>([]);
   const [newFormInchargeId, setNewFormInchargeId] = useState('');
   const [newFormExpiresAt, setNewFormExpiresAt] = useState('');
   const [creatingForm, setCreatingForm] = useState(false);
+  const [lastCreatedFormLink, setLastCreatedFormLink] = useState<{
+    title: string;
+    url: string;
+    token: string;
+  } | null>(null);
+  const [copiedBanner, setCopiedBanner] = useState(false);
 
   // Student Subject Selection Editor Drawer/Modal
   const [editingStudent, setEditingStudent] = useState<NepStudentEnrollment | null>(null);
@@ -92,6 +115,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
 
   // Sync / Quick Add Students to NEP Roster Modal
   const [showSyncModal, setShowSyncModal] = useState(false);
+  const [manualMajorCode, setManualMajorCode] = useState('');
   const [manualRoll, setManualRoll] = useState('');
   const [manualName, setManualName] = useState('');
   const [manualFather, setManualFather] = useState('');
@@ -101,19 +125,24 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
   // In-app unlock confirmation modal (avoids blocked browser window.confirm in iframes)
   const [pendingUnlockForm, setPendingUnlockForm] = useState<NepSubjectUpdateForm | null>(null);
   const [unlockingFormId, setUnlockingFormId] = useState<string | null>(null);
+  const [showComboImportModal, setShowComboImportModal] = useState(false);
+  const [showStudentExcelModal, setShowStudentExcelModal] = useState(false);
+  const [subjectTypes, setSubjectTypes] = useState<DynamicSubjectType[]>([]);
 
   const loadBase = async () => {
     try {
       setLoading(true);
       setError(null);
-      const [sessRes, semRes, subjRes, ruleRes, incRes, formRes] = await Promise.allSettled([
+      const [sessRes, semRes, subjRes, ruleRes, incRes, formRes, typesRes] = await Promise.allSettled([
         getAcademicSessions(),
         getAcademicSemesters(),
         getMasterSubjects(),
         getNepEligibilityRules(),
         getMajorIncharges(),
         getSubjectUpdateForms(),
+        getSubjectTypes(),
       ]);
+      if (typesRes.status === 'fulfilled') setSubjectTypes(typesRes.value);
       const errors: string[] = [];
       if (sessRes.status === 'fulfilled') {
         setSessions(sessRes.value);
@@ -162,6 +191,11 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
     [forms, selectedFormId]
   );
 
+  const selectedFormMajors = useMemo(
+    () => (selectedForm ? getFormAssignedMajors(selectedForm) : []),
+    [selectedForm]
+  );
+
   const loadEnrollmentsForForm = async (form: NepSubjectUpdateForm | null) => {
     if (!form) {
       setEnrollments([]);
@@ -169,10 +203,11 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
     }
     try {
       setLoadingEnrollments(true);
+      const assignedCodes = getFormAssignedMajors(form).map((m) => m.majorSubjectCode);
       const list = await getNepStudentEnrollments({
         session: form.session,
         semester: form.semester,
-        majorSubjectCode: form.majorSubjectCode,
+        majorSubjectCodes: assignedCodes,
       });
       setEnrollments(list);
     } catch (err: any) {
@@ -183,6 +218,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
   };
 
   useEffect(() => {
+    setMajorFilter('ALL');
     loadEnrollmentsForForm(selectedForm);
   }, [selectedForm?.id, selectedForm?.updatedAt]);
 
@@ -194,40 +230,98 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
     [masterSubjects]
   );
 
-  // Rules matching the currently selected form's (session, semester, majorSubjectCode)
+  const mjcCountByDept = useMemo(() => {
+    const counts = new Map<string, number>();
+    majorSubjects.forEach((m) => {
+      if (!m.departmentId) return;
+      counts.set(m.departmentId, (counts.get(m.departmentId) || 0) + 1);
+    });
+    return counts;
+  }, [majorSubjects]);
+
+  const pickerMajorSubjects = useMemo(() => {
+    if (!newFormDepartmentId || showAllDeptsInCreate) return majorSubjects;
+    return majorSubjects.filter((m) => m.departmentId === newFormDepartmentId);
+  }, [majorSubjects, newFormDepartmentId, showAllDeptsInCreate]);
+
+  const applyDepartmentSelection = (deptId: string) => {
+    setNewFormDepartmentId(deptId);
+    setShowAllDeptsInCreate(false);
+    if (deptId) {
+      const deptMajors = majorSubjects.filter((m) => m.departmentId === deptId);
+      setNewFormMajorIds(deptMajors.map((m) => m.id));
+    }
+  };
+
+  // Rules matching any of the currently selected form's allotted Majors
   const formRules = useMemo(() => {
     if (!selectedForm) return [];
+    const allowedCodes = new Set(
+      getFormAssignedMajors(selectedForm).map((m) => m.majorSubjectCode.toUpperCase())
+    );
     return rules.filter(
       (r) =>
         r.isActive !== false &&
         r.session === selectedForm.session &&
         r.semester === selectedForm.semester &&
-        r.majorSubjectCode.toUpperCase() === selectedForm.majorSubjectCode.toUpperCase()
+        allowedCodes.has(r.majorSubjectCode.toUpperCase())
     );
   }, [rules, selectedForm]);
 
+  // Rules strictly scoped to the student being edited
+  const editingStudentRules = useMemo(() => {
+    if (!editingStudent) return [];
+    return formRules.filter(
+      (r) => r.majorSubjectCode.toUpperCase() === editingStudent.majorSubjectCode.toUpperCase()
+    );
+  }, [formRules, editingStudent]);
+
+  const missingRuleMajors = useMemo(() => {
+    if (!selectedForm) return [];
+    const covered = new Set(formRules.map((r) => r.majorSubjectCode.toUpperCase()));
+    return selectedFormMajors.filter((m) => !covered.has(m.majorSubjectCode.toUpperCase()));
+  }, [selectedForm, selectedFormMajors, formRules]);
+
   const handleCreateForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    const major = majorSubjects.find((m) => m.id === newFormMajorId);
-    if (!major) {
-      setError('Select a Major Subject (MJC) to create a Subject Update form.');
+    const chosenMajors = majorSubjects.filter((m) => newFormMajorIds.includes(m.id));
+    if (chosenMajors.length === 0) {
+      setError('Select at least one Major Subject (MJC) to create a Subject Update form.');
       return;
     }
+    const primaryMajor = chosenMajors[0];
+    const selectedDept = departments.find((d) => d.id === newFormDepartmentId);
+    const deptDisplayName = selectedDept
+      ? selectedDept.code
+        ? `${selectedDept.code} — ${selectedDept.name}`
+        : selectedDept.name
+      : '';
+    const assignedMajors: AssignedMajorSummary[] = chosenMajors.map((m) => ({
+      majorSubjectId: m.id,
+      majorSubjectCode: m.subjectCode,
+      majorSubjectName: m.subjectName,
+      departmentId: m.departmentId || undefined,
+      departmentName: m.departmentName || undefined,
+    }));
+    const defaultTitle = selectedDept
+      ? `${deptDisplayName} Subject Update — ${newFormSemester}`
+      : chosenMajors.length === 1
+        ? `${primaryMajor.subjectName} (${primaryMajor.subjectCode}) Subject Update — ${newFormSemester}`
+        : `${chosenMajors.map((m) => m.subjectCode).join(', ')} Subject Update — ${newFormSemester}`;
     const inc = incharges.find((i) => i.id === newFormInchargeId);
     try {
       setCreatingForm(true);
       setError(null);
       const created = await saveSubjectUpdateForm({
-        title:
-          newFormTitle.trim() ||
-          `${major.subjectName} (${major.subjectCode}) Subject Update — ${newFormSemester}`,
+        title: newFormTitle.trim() || defaultTitle,
         session: newFormSession,
         semester: newFormSemester,
-        departmentId: major.departmentId || '',
-        departmentName: major.departmentName || '',
-        majorSubjectId: major.id,
-        majorSubjectCode: major.subjectCode,
-        majorSubjectName: major.subjectName,
+        departmentId: selectedDept?.id || primaryMajor.departmentId || '',
+        departmentName: selectedDept?.name || primaryMajor.departmentName || '',
+        majorSubjectId: primaryMajor.id,
+        majorSubjectCode: primaryMajor.subjectCode,
+        majorSubjectName: primaryMajor.subjectName,
+        assignedMajors,
         inchargeId: inc?.id,
         inchargeName: inc?.inchargeName || 'Admin Managed',
         isActive: true,
@@ -235,8 +329,18 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
           ? new Date(`${newFormExpiresAt}T23:59:59`).toISOString()
           : undefined,
       });
+      const shareUrl = `${window.location.origin}/?mode=subject-update&token=${encodeURIComponent(
+        created.accessToken
+      )}`;
       setShowCreateFormModal(false);
       setNewFormTitle('');
+      setNewFormInchargeId('');
+      setLastCreatedFormLink({
+        title: created.title,
+        url: shareUrl,
+        token: created.accessToken,
+      });
+      setCopiedBanner(false);
       setSuccessMsg(`Created Subject Update form "${created.title}".`);
       await loadBase();
       setSelectedFormId(created.id);
@@ -282,7 +386,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
       setUnlockingFormId(form.id);
       await unlockSubjectUpdateFormAdmin(form.id);
       setPendingUnlockForm(null);
-      setSuccessMsg(`Unlocked Subject Update entries for ${form.majorSubjectCode}.`);
+      setSuccessMsg(`Unlocked Subject Update entries for ${formatAssignedMajorCodes(form)}.`);
       await loadBase();
       await loadEnrollmentsForForm(form);
     } catch (err: any) {
@@ -361,10 +465,29 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
     }
   };
 
+  const getTargetMajorForSync = () => {
+    if (!selectedForm) return null;
+    if (manualMajorCode) {
+      const matched = selectedFormMajors.find(
+        (m) => m.majorSubjectCode.toUpperCase() === manualMajorCode.toUpperCase()
+      );
+      if (matched) return matched;
+    }
+    return selectedFormMajors[0] || {
+      majorSubjectId: selectedForm.majorSubjectId,
+      majorSubjectCode: selectedForm.majorSubjectCode,
+      majorSubjectName: selectedForm.majorSubjectName,
+      departmentId: selectedForm.departmentId,
+      departmentName: selectedForm.departmentName,
+    };
+  };
+
   const handleManualAddStudent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedForm) return;
     if (!manualRoll.trim() || !manualName.trim()) return;
+    const targetMajor = getTargetMajorForSync();
+    if (!targetMajor) return;
     try {
       setSyncingStudents(true);
       await syncNepStudentEnrollmentsBatch([
@@ -375,18 +498,18 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
           section: manualSection.trim() || undefined,
           session: selectedForm.session,
           semester: selectedForm.semester,
-          departmentId: selectedForm.departmentId,
-          departmentName: selectedForm.departmentName,
-          majorSubjectId: selectedForm.majorSubjectId,
-          majorSubjectCode: selectedForm.majorSubjectCode,
-          majorSubjectName: selectedForm.majorSubjectName,
+          departmentId: targetMajor.departmentId || selectedForm.departmentId,
+          departmentName: targetMajor.departmentName || selectedForm.departmentName,
+          majorSubjectId: targetMajor.majorSubjectId,
+          majorSubjectCode: targetMajor.majorSubjectCode,
+          majorSubjectName: targetMajor.majorSubjectName,
         },
       ]);
       setManualRoll('');
       setManualName('');
       setManualFather('');
       setManualSection('');
-      setSuccessMsg(`Synced student into ${selectedForm.majorSubjectCode} (${selectedForm.session}).`);
+      setSuccessMsg(`Synced student into ${targetMajor.majorSubjectCode} (${selectedForm.session}).`);
       await loadEnrollmentsForForm(selectedForm);
     } catch (err: any) {
       setError(err.message || 'Failed to add student.');
@@ -397,9 +520,12 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
 
   const handleSyncFromDepartmentDirectory = async () => {
     if (!selectedForm) return;
+    const targetMajor = getTargetMajorForSync();
+    if (!targetMajor) return;
+    const targetDeptId = targetMajor.departmentId || selectedForm.departmentId;
     const candidates = directoryStudents.filter(
       (s) =>
-        (!selectedForm.departmentId || s.departmentId === selectedForm.departmentId) &&
+        (!targetDeptId || s.departmentId === targetDeptId) &&
         (!s.semester ||
           s.semester.toLowerCase() === selectedForm.semester.toLowerCase() ||
           selectedForm.semester.toLowerCase().includes(s.semester.toLowerCase()))
@@ -418,17 +544,17 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
           section: s.section,
           session: selectedForm.session,
           semester: selectedForm.semester,
-          departmentId: selectedForm.departmentId || s.departmentId,
-          departmentName: selectedForm.departmentName,
-          majorSubjectId: selectedForm.majorSubjectId,
-          majorSubjectCode: selectedForm.majorSubjectCode,
-          majorSubjectName: selectedForm.majorSubjectName,
+          departmentId: targetDeptId || s.departmentId,
+          departmentName: targetMajor.departmentName || selectedForm.departmentName,
+          majorSubjectId: targetMajor.majorSubjectId,
+          majorSubjectCode: targetMajor.majorSubjectCode,
+          majorSubjectName: targetMajor.majorSubjectName,
           sourceStudentId: s.id,
         }))
       );
       setShowSyncModal(false);
       setSuccessMsg(
-        `Synced ${res.upsertedCount} student(s) (${res.createdCount} new, ${res.updatedCount} updated) into ${selectedForm.majorSubjectCode}.`
+        `Synced ${res.upsertedCount} student(s) (${res.createdCount} new, ${res.updatedCount} updated) into ${targetMajor.majorSubjectCode}.`
       );
       await loadEnrollmentsForForm(selectedForm);
     } catch (err: any) {
@@ -441,17 +567,21 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
   const filteredEnrollments = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return enrollments.filter((std) => {
+      if (majorFilter !== 'ALL' && std.majorSubjectCode.toUpperCase() !== majorFilter.toUpperCase()) {
+        return false;
+      }
       if (statusFilter !== 'ALL' && std.subjectUpdateStatus !== statusFilter) return false;
       if (q) {
         return (
           std.rollNumber.toLowerCase().includes(q) ||
           std.studentName.toLowerCase().includes(q) ||
-          (std.fatherName || '').toLowerCase().includes(q)
+          (std.fatherName || '').toLowerCase().includes(q) ||
+          std.majorSubjectCode.toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [enrollments, searchTerm, statusFilter]);
+  }, [enrollments, searchTerm, statusFilter, majorFilter]);
 
   const counts = useMemo(() => {
     const submitted = enrollments.filter(
@@ -478,18 +608,58 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setNewFormMajorId(majorSubjects[0]?.id || '');
-            setShowCreateFormModal(true);
-          }}
-          disabled={majorSubjects.length === 0}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/25 disabled:opacity-50 cursor-pointer shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>New Subject Update Link</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setShowStudentExcelModal(true)}
+            disabled={majorSubjects.length === 0 || loading}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 disabled:opacity-50 cursor-pointer"
+            title="Upload Student Excel to auto-split Major-wise and fetch subject types"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>Upload Students Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowComboImportModal(true)}
+            disabled={majorSubjects.length === 0 || loading}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 disabled:opacity-50 cursor-pointer"
+            title="Upload Excel sheet to auto-fetch Major-wise subject combinations"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>Import Combinations Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const defaultDept =
+                departments.find((d) => (mjcCountByDept.get(d.id) || 0) > 0) || departments[0];
+              if (defaultDept) {
+                setNewFormDepartmentId(defaultDept.id);
+                setShowAllDeptsInCreate(false);
+                const deptMajors = majorSubjects.filter((m) => m.departmentId === defaultDept.id);
+                setNewFormMajorIds(
+                  deptMajors.length > 0
+                    ? deptMajors.map((m) => m.id)
+                    : majorSubjects[0]
+                      ? [majorSubjects[0].id]
+                      : []
+                );
+              } else {
+                setNewFormDepartmentId('');
+                setShowAllDeptsInCreate(true);
+                setNewFormMajorIds(majorSubjects[0] ? [majorSubjects[0].id] : []);
+              }
+              setNewFormInchargeId('');
+              setShowCreateFormModal(true);
+            }}
+            disabled={majorSubjects.length === 0}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/25 disabled:opacity-50 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>New Subject Update Link</span>
+          </button>
+        </div>
       </div>
 
       {error && (
@@ -521,6 +691,61 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
         </div>
       )}
 
+      {lastCreatedFormLink && (
+        <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/40 shadow-lg space-y-2.5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-2 text-emerald-300 text-xs font-bold">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>Shareable Subject Update Link Ready</span>
+              </div>
+              <p className="text-xs text-slate-200 font-semibold truncate">
+                {lastCreatedFormLink.title}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLastCreatedFormLink(null)}
+              className="text-slate-400 hover:text-slate-200 shrink-0 cursor-pointer"
+              aria-label="Dismiss shareable link"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <input
+              type="text"
+              readOnly
+              value={lastCreatedFormLink.url}
+              onFocus={(e) => e.currentTarget.select()}
+              className="flex-1 px-3 py-2 bg-slate-950 border border-emerald-500/30 rounded-xl text-[11px] font-mono text-emerald-200"
+            />
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard.writeText(lastCreatedFormLink.url);
+                  setCopiedBanner(true);
+                  setTimeout(() => setCopiedBanner(false), 2000);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+              >
+                {copiedBanner ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedBanner ? 'Copied!' : 'Copy Link'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenPublicPreview(lastCreatedFormLink.token)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-cyan-500/30 cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Open Portal</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Forms Selector & Active Link Actions */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -538,7 +763,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
               ) : (
                 forms.map((f) => (
                   <option key={f.id} value={f.id}>
-                    {f.title} — [{f.session} • {f.semester} • MJC: {f.majorSubjectCode}]
+                    {f.title} — [{f.session} • {f.semester} • MJC: {formatAssignedMajorCodes(f)}]
                   </option>
                 ))
               )}
@@ -642,6 +867,21 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                 />
               </div>
 
+              {selectedFormMajors.length > 1 && (
+                <select
+                  value={majorFilter}
+                  onChange={(e) => setMajorFilter(e.target.value)}
+                  className="px-2.5 py-1.5 bg-slate-950 border border-indigo-500/40 rounded-lg text-xs text-indigo-200 font-semibold"
+                >
+                  <option value="ALL">All Allotted Majors ({selectedFormMajors.length})</option>
+                  {selectedFormMajors.map((m) => (
+                    <option key={m.majorSubjectCode} value={m.majorSubjectCode}>
+                      {m.majorSubjectCode} — {m.majorSubjectName}
+                    </option>
+                  ))}
+                </select>
+              )}
+
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value as any)}
@@ -657,7 +897,10 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
 
             <button
               type="button"
-              onClick={() => setShowSyncModal(true)}
+              onClick={() => {
+                setManualMajorCode(selectedFormMajors[0]?.majorSubjectCode || selectedForm.majorSubjectCode);
+                setShowSyncModal(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 cursor-pointer"
             >
               <UserPlus className="w-3.5 h-3.5" />
@@ -665,13 +908,13 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
             </button>
           </div>
 
-          {formRules.length === 0 && (
+          {missingRuleMajors.length > 0 && (
             <div className="p-3 bg-amber-500/10 border-b border-amber-500/20 text-amber-300 text-xs flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>
-                No active Major-wise eligibility rules exist yet for{' '}
+                Missing active Major-wise eligibility rules for:{' '}
                 <strong>
-                  {selectedForm.majorSubjectCode} ({selectedForm.session} • {selectedForm.semester})
+                  {missingRuleMajors.map((m) => m.majorSubjectCode).join(', ')} ({selectedForm.session} • {selectedForm.semester})
                 </strong>
                 . Configure them under Academic Management &rarr; Major-wise Subject Config.
               </span>
@@ -699,7 +942,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                 ) : filteredEnrollments.length === 0 ? (
                   <tr>
                     <td colSpan={5} className="py-10 text-center text-slate-400">
-                      No NEP students enrolled yet for {selectedForm.majorSubjectName} ({selectedForm.session} • {selectedForm.semester}). Click "Add / Sync NEP Students".
+                      No NEP students enrolled yet for {formatAssignedMajorCodes(selectedForm)} ({selectedForm.session} • {selectedForm.semester}). Click "Add / Sync NEP Students".
                     </td>
                   </tr>
                 ) : (
@@ -772,7 +1015,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
       {/* Create Form Modal */}
       {showCreateFormModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
-          <div className="relative w-full max-w-lg bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6">
+          <div className="relative w-full max-w-lg bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 max-h-[90vh] overflow-y-auto">
             <button
               type="button"
               onClick={() => setShowCreateFormModal(false)}
@@ -837,22 +1080,53 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                  Major Subject (MJC) *
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-[11px] font-bold uppercase text-slate-300">
+                    Department / Counter *
+                  </label>
+                  {newFormDepartmentId && (
+                    <label className="inline-flex items-center gap-1.5 text-[10px] font-semibold text-blue-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showAllDeptsInCreate}
+                        onChange={(e) => setShowAllDeptsInCreate(e.target.checked)}
+                      />
+                      <span>Show all departments</span>
+                    </label>
+                  )}
+                </div>
                 <select
-                  required
-                  value={newFormMajorId}
-                  onChange={(e) => setNewFormMajorId(e.target.value)}
+                  value={newFormDepartmentId}
+                  onChange={(e) => applyDepartmentSelection(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
                 >
-                  {majorSubjects.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.subjectName} ({m.subjectCode})
-                    </option>
-                  ))}
+                  <option value="">All Departments (Mix across Departments)</option>
+                  {departments.map((d) => {
+                    const count = mjcCountByDept.get(d.id) || 0;
+                    return (
+                      <option key={d.id} value={d.id}>
+                        {d.code ? `${d.code} — ` : ''}
+                        {d.name} ({count} MJC)
+                      </option>
+                    );
+                  })}
                 </select>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Selecting a department automatically selects all its Major (MJC) subjects.
+                </p>
               </div>
+
+              <MultiMajorPicker
+                majorSubjects={pickerMajorSubjects}
+                selectedIds={newFormMajorIds}
+                onChange={setNewFormMajorIds}
+                label="Allotted Major Subjects (MJC) *"
+                helperText={
+                  newFormDepartmentId && !showAllDeptsInCreate
+                    ? 'Showing MJC subjects for the selected Department. Tick "Show all departments" above to mix subjects.'
+                    : 'Select one or multiple Major subjects for this Subject Update form link.'
+                }
+              />
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -861,13 +1135,45 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                   </label>
                   <select
                     value={newFormInchargeId}
-                    onChange={(e) => setNewFormInchargeId(e.target.value)}
+                    onChange={(e) => {
+                      const nextIncId = e.target.value;
+                      setNewFormInchargeId(nextIncId);
+                      const chosenInc = incharges.find((i) => i.id === nextIncId);
+                      if (chosenInc) {
+                        const incMajors = getFormAssignedMajors(chosenInc);
+                        const matchedIds = incMajors
+                          .map((im) => {
+                            const byId = majorSubjects.find((m) => m.id === im.majorSubjectId);
+                            if (byId) return byId.id;
+                            return (
+                              majorSubjects.find(
+                                (m) =>
+                                  m.subjectCode.toUpperCase() === im.majorSubjectCode.toUpperCase()
+                              )?.id || ''
+                            );
+                          })
+                          .filter(Boolean);
+                        if (matchedIds.length > 0) {
+                          const uniqueIds = Array.from(new Set(matchedIds));
+                          setNewFormMajorIds(uniqueIds);
+                          if (
+                            newFormDepartmentId &&
+                            uniqueIds.some((id) => {
+                              const subj = majorSubjects.find((m) => m.id === id);
+                              return subj && subj.departmentId !== newFormDepartmentId;
+                            })
+                          ) {
+                            setShowAllDeptsInCreate(true);
+                          }
+                        }
+                      }
+                    }}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
                   >
                     <option value="">Any / Admin Managed</option>
                     {incharges.map((inc) => (
                       <option key={inc.id} value={inc.id}>
-                        {inc.inchargeName} ({inc.majorSubjectCode})
+                        {inc.inchargeName} ({formatAssignedMajorCodes(inc)})
                       </option>
                     ))}
                   </select>
@@ -938,13 +1244,13 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
               </div>
             )}
 
-            {formRules.length === 0 ? (
+            {editingStudentRules.length === 0 ? (
               <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs">
-                No eligibility rules configured for {selectedForm.majorSubjectCode} ({selectedForm.session} • {selectedForm.semester}). Add Major-wise rules first.
+                No eligibility rules configured for {editingStudent.majorSubjectCode} ({editingStudent.session} • {editingStudent.semester}). Add Major-wise rules first.
               </div>
             ) : (
               <div className="space-y-4">
-                {formRules.map((rule) => {
+                {editingStudentRules.map((rule) => {
                   const chosen = draftAllocations[rule.subjectType] || [];
                   const validCount =
                     chosen.length >= rule.minSelect && chosen.length <= rule.maxSelect;
@@ -1068,13 +1374,31 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
 
             <div>
               <h3 className="text-lg font-bold text-slate-100">
-                Add / Sync NEP Students ({selectedForm.majorSubjectCode})
+                Add / Sync NEP Students ({formatAssignedMajorCodes(selectedForm)})
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Enroll candidates into {selectedForm.session} • {selectedForm.semester} under Major{' '}
-                <span className="text-indigo-300 font-semibold">{selectedForm.majorSubjectName}</span>.
+                Enroll candidates into {selectedForm.session} • {selectedForm.semester}.
               </p>
             </div>
+
+            {selectedFormMajors.length > 1 && (
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                  Target Major Subject (MJC) *
+                </label>
+                <select
+                  value={manualMajorCode}
+                  onChange={(e) => setManualMajorCode(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-950 border border-indigo-500/40 rounded-lg text-xs text-indigo-100 font-semibold"
+                >
+                  {selectedFormMajors.map((m) => (
+                    <option key={m.majorSubjectCode} value={m.majorSubjectCode}>
+                      {m.majorSubjectName} ({m.majorSubjectCode})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-3">
               <div>
@@ -1184,6 +1508,58 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
             </div>
           </div>
         </div>
+      )}
+
+      {showComboImportModal && (
+        <SubjectCombinationImportModal
+          isOpen={showComboImportModal}
+          onClose={() => setShowComboImportModal(false)}
+          sessions={sessions}
+          semesters={semesters}
+          masterSubjects={masterSubjects}
+          defaultSession={selectedForm?.session || newFormSession}
+          defaultSemester={selectedForm?.semester || newFormSemester}
+          onImported={async ({ savedCount, createdCount, updatedCount }) => {
+            setSuccessMsg(
+              `Imported ${savedCount} Major-wise combination rule(s) from Excel (${createdCount} new, ${updatedCount} updated). Subject Update pickers are now ready!`
+            );
+            await loadBase();
+          }}
+        />
+      )}
+
+      {showStudentExcelModal && (
+        <NepStudentExcelImportModal
+          isOpen={showStudentExcelModal}
+          onClose={() => setShowStudentExcelModal(false)}
+          sessions={sessions}
+          semesters={semesters}
+          masterSubjects={masterSubjects}
+          subjectTypes={
+            subjectTypes.length > 0
+              ? subjectTypes
+              : ['MJC', 'MIC', 'MDC', 'AEC', 'SEC', 'VAC'].map((code, idx) => ({
+                  id: code,
+                  code,
+                  name: code,
+                  isDefault: true,
+                  isActive: true,
+                  order: idx,
+                  createdAt: '',
+                }))
+          }
+          defaultSession={selectedForm?.session || newFormSession}
+          defaultSemester={selectedForm?.semester || newFormSemester}
+          onImported={async ({ upsertedCount, createdCount, updatedCount, rulesSyncedCount, majorCount }) => {
+            setSuccessMsg(
+              `Imported ${upsertedCount} student(s) across ${majorCount} Major(s) (${createdCount} new, ${updatedCount} updated)${
+                rulesSyncedCount > 0 ? ` and auto-synced ${rulesSyncedCount} Major-wise rule(s).` : '.'
+              }`
+            );
+            await loadBase();
+            if (selectedForm) await loadEnrollmentsForForm(selectedForm);
+          }}
+        />
       )}
     </div>
   );

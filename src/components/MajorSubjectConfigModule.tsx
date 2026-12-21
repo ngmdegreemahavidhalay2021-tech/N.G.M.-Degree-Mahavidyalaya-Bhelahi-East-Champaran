@@ -13,6 +13,7 @@ import {
   Check,
   Filter,
   RefreshCw,
+  FileSpreadsheet,
 } from 'lucide-react';
 import type {
   AcademicSemester,
@@ -34,6 +35,7 @@ import {
   getNepEligibilityRules,
   saveNepEligibilityRule,
 } from '../services/nepService';
+import { SubjectCombinationImportModal } from './SubjectCombinationImportModal';
 
 interface MajorSubjectConfigModuleProps {
   departments: Department[];
@@ -79,6 +81,7 @@ export const MajorSubjectConfigModule: React.FC<MajorSubjectConfigModuleProps> =
   const [modalError, setModalError] = useState<string | null>(null);
   const [pendingDeleteRule, setPendingDeleteRule] = useState<NepEligibilityRule | null>(null);
   const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
 
   const loadData = async () => {
     try {
@@ -403,6 +406,16 @@ export const MajorSubjectConfigModule: React.FC<MajorSubjectConfigModuleProps> =
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">Refresh</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowImportModal(true)}
+            disabled={majorMasterSubjects.length === 0 || loading}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 disabled:opacity-50 transition-all cursor-pointer"
+            title="Upload Excel sheet of Major-wise subject combinations"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>Import Excel</span>
           </button>
           <button
             type="button"
@@ -968,6 +981,25 @@ export const MajorSubjectConfigModule: React.FC<MajorSubjectConfigModuleProps> =
             </div>
           </div>
         </div>
+      )}
+
+      {showImportModal && (
+        <SubjectCombinationImportModal
+          isOpen={showImportModal}
+          onClose={() => setShowImportModal(false)}
+          sessions={sessions}
+          semesters={semesters}
+          masterSubjects={masterSubjects}
+          subjectTypes={subjectTypes}
+          defaultSession={filterSession !== 'ALL' ? filterSession : formSession}
+          defaultSemester={filterSemester !== 'ALL' ? filterSemester : formSemester}
+          onImported={async ({ savedCount, createdCount, updatedCount }) => {
+            setSuccessMsg(
+              `Imported ${savedCount} Major-wise combination rule(s) from Excel (${createdCount} new, ${updatedCount} updated).`
+            );
+            await loadData();
+          }}
+        />
       )}
     </div>
   );

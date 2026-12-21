@@ -3,7 +3,7 @@ import { apiRouter } from '../server/apiRouter.ts';
 
 const app = express();
 
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
 
 // Guarantee response helpers for all environments
 app.use((_req, res: any, next) => {

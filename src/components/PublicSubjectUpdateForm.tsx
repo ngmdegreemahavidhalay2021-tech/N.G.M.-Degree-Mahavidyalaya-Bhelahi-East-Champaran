@@ -23,6 +23,10 @@ import {
   fetchPublicSubjectUpdateByToken,
   savePublicSubjectUpdateByToken,
 } from '../services/nepService';
+import {
+  formatAssignedMajorCodes,
+  getFormAssignedMajors,
+} from './MultiMajorPicker';
 
 interface PublicSubjectUpdateFormProps {
   token: string;
@@ -47,6 +51,7 @@ export const PublicSubjectUpdateForm: React.FC<PublicSubjectUpdateFormProps> = (
   const [dirtyStudentIds, setDirtyStudentIds] = useState<Set<string>>(new Set());
 
   const [searchTerm, setSearchTerm] = useState('');
+  const [majorFilter, setMajorFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'pending' | 'draft' | 'submitted'>('ALL');
   const [saving, setSaving] = useState(false);
   const [actionMsg, setActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -164,9 +169,14 @@ export const PublicSubjectUpdateForm: React.FC<PublicSubjectUpdateFormProps> = (
     }
   };
 
+  const formMajors = useMemo(() => (form ? getFormAssignedMajors(form) : []), [form]);
+
   const filteredStudents = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return students.filter((s) => {
+      if (majorFilter !== 'ALL' && s.majorSubjectCode.toUpperCase() !== majorFilter.toUpperCase()) {
+        return false;
+      }
       if (statusFilter !== 'ALL') {
         if (statusFilter === 'submitted') {
           if (s.subjectUpdateStatus !== 'submitted' && s.subjectUpdateStatus !== 'verified') {
@@ -179,12 +189,13 @@ export const PublicSubjectUpdateForm: React.FC<PublicSubjectUpdateFormProps> = (
       if (q) {
         return (
           s.rollNumber.toLowerCase().includes(q) ||
-          s.studentName.toLowerCase().includes(q)
+          s.studentName.toLowerCase().includes(q) ||
+          s.majorSubjectCode.toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [students, searchTerm, statusFilter]);
+  }, [students, searchTerm, statusFilter, majorFilter]);
 
   const progress = useMemo(() => {
     const total = students.length;
@@ -243,7 +254,9 @@ export const PublicSubjectUpdateForm: React.FC<PublicSubjectUpdateFormProps> = (
             <p className="text-xs text-slate-400">
               Major Scope:{' '}
               <span className="font-semibold text-indigo-300">
-                {form.majorSubjectName} ({form.majorSubjectCode})
+                {formMajors.length > 1
+                  ? formatAssignedMajorCodes(form)
+                  : `${form.majorSubjectName} (${form.majorSubjectCode})`}
               </span>{' '}
               • Session: <span className="font-mono font-bold text-slate-200">{form.session}</span> • Semester:{' '}
               <span className="font-semibold text-slate-200">{form.semester}</span>
@@ -298,6 +311,21 @@ export const PublicSubjectUpdateForm: React.FC<PublicSubjectUpdateFormProps> = (
               />
             </div>
 
+            {formMajors.length > 1 && (
+              <select
+                value={majorFilter}
+                onChange={(e) => setMajorFilter(e.target.value)}
+                className="px-2.5 py-1.5 bg-slate-950 border border-indigo-500/40 rounded-lg text-xs text-indigo-200 font-semibold"
+              >
+                <option value="ALL">All Allotted Majors ({formMajors.length})</option>
+                {formMajors.map((m) => (
+                  <option key={m.majorSubjectCode} value={m.majorSubjectCode}>
+                    {m.majorSubjectCode} — {m.majorSubjectName}
+                  </option>
+                ))}
+              </select>
+            )}
+
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as any)}
@@ -343,11 +371,11 @@ export const PublicSubjectUpdateForm: React.FC<PublicSubjectUpdateFormProps> = (
         {rules.length === 0 ? (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-xs text-amber-300">
             No active Major-wise eligibility rules configured yet by Admin for{' '}
-            <strong>{form.majorSubjectCode}</strong> ({form.session} • {form.semester}).
+            <strong>{formatAssignedMajorCodes(form)}</strong> ({form.session} • {form.semester}).
           </div>
         ) : filteredStudents.length === 0 ? (
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-xs text-slate-400">
-            No candidates found matching your filter under Major {form.majorSubjectCode}.
+            No candidates found matching your filter under {formatAssignedMajorCodes(form)}.
           </div>
         ) : (
           <div className="space-y-4">
@@ -356,6 +384,9 @@ export const PublicSubjectUpdateForm: React.FC<PublicSubjectUpdateFormProps> = (
                 std.subjectUpdateStatus === 'submitted' ||
                 std.subjectUpdateStatus === 'verified';
               const stdAllocs = allocMap[std.id] || {};
+              const studentRules = rules.filter(
+                (r) => r.majorSubjectCode.toUpperCase() === std.majorSubjectCode.toUpperCase()
+              );
               return (
                 <div
                   key={std.id}
@@ -363,7 +394,7 @@ export const PublicSubjectUpdateForm: React.FC<PublicSubjectUpdateFormProps> = (
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-xs font-mono text-slate-500">#{idx + 1}</span>
                         <span className="font-mono font-bold text-sm text-blue-400 tabular-nums">
                           {std.rollNumber}
@@ -371,10 +402,13 @@ export const PublicSubjectUpdateForm: React.FC<PublicSubjectUpdateFormProps> = (
                         <span className="font-bold text-sm text-slate-100">
                           {std.studentName}
                         </span>
+                        <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-mono font-bold text-indigo-300">
+                          MJC: {std.majorSubjectCode}
+                        </span>
                       </div>
                       {std.fatherName && (
                         <p className="text-[11px] text-slate-400 mt-0.5">
-                          Father: {std.fatherName} • Major: {std.majorSubjectCode}
+                          Father: {std.fatherName}
                         </p>
                       )}
                     </div>
@@ -392,8 +426,14 @@ export const PublicSubjectUpdateForm: React.FC<PublicSubjectUpdateFormProps> = (
                     </span>
                   </div>
 
+                  {studentRules.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs">
+                      No active eligibility rules configured by Admin for Major{' '}
+                      <strong>{std.majorSubjectCode}</strong>.
+                    </div>
+                  ) : (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                    {rules.map((rule) => {
+                    {studentRules.map((rule) => {
                       const chosen = stdAllocs[rule.subjectType] || [];
                       const valid =
                         chosen.length >= rule.minSelect && chosen.length <= rule.maxSelect;
@@ -449,6 +489,7 @@ export const PublicSubjectUpdateForm: React.FC<PublicSubjectUpdateFormProps> = (
                       );
                     })}
                   </div>
+                  )}
                 </div>
               );
             })}

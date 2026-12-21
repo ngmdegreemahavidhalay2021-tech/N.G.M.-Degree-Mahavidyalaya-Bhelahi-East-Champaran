@@ -14,6 +14,7 @@ import {
 import { getDb } from './firestoreServer.ts';
 import type {
   AllowedSubjectSummary,
+  AssignedMajorSummary,
   CiaForm,
   CiaMarkRecord,
   MajorIncharge,
@@ -39,6 +40,109 @@ function slug(val: unknown): string {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
+}
+
+/**
+ * Recursively strips keys with `undefined` values from plain objects so
+ * Firestore setDoc/updateDoc/batch writes never throw "Unsupported field value: undefined".
+ */
+function sanitizeFirestoreData<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => sanitizeFirestoreData(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) {
+      const cleaned: Record<string, any> = {};
+      for (const [k, v] of Object.entries(value as Record<string, any>)) {
+        if (v !== undefined) {
+          cleaned[k] = sanitizeFirestoreData(v);
+        }
+      }
+      return cleaned as T;
+    }
+  }
+  return value;
+}
+
+/**
+ * Normalizes assignedMajors[] from input or falls back to legacy single majorSubject* fields.
+ * Guarantees deduplicated uppercase majorSubjectCode entries.
+ */
+function normalizeAssignedMajors(
+  input: {
+    assignedMajors?: AssignedMajorSummary[];
+    majorSubjectId?: string;
+    majorSubjectCode?: string;
+    majorSubjectName?: string;
+    departmentId?: string;
+    departmentName?: string;
+  },
+  fallback?: {
+    assignedMajors?: AssignedMajorSummary[];
+    majorSubjectId?: string;
+    majorSubjectCode?: string;
+    majorSubjectName?: string;
+    departmentId?: string;
+    departmentName?: string;
+  } | null
+): AssignedMajorSummary[] {
+  const rawList: AssignedMajorSummary[] = [];
+  if (Array.isArray(input.assignedMajors) && input.assignedMajors.length > 0) {
+    rawList.push(...input.assignedMajors);
+  } else if (normUpper(input.majorSubjectCode)) {
+    rawList.push({
+      majorSubjectId: norm(input.majorSubjectId),
+      majorSubjectCode: normUpper(input.majorSubjectCode),
+      majorSubjectName: norm(input.majorSubjectName || input.majorSubjectCode),
+      departmentId: norm(input.departmentId) || undefined,
+      departmentName: norm(input.departmentName) || undefined,
+    });
+  } else if (Array.isArray(fallback?.assignedMajors) && fallback.assignedMajors.length > 0) {
+    rawList.push(...fallback.assignedMajors);
+  } else if (normUpper(fallback?.majorSubjectCode)) {
+    rawList.push({
+      majorSubjectId: norm(fallback?.majorSubjectId),
+      majorSubjectCode: normUpper(fallback?.majorSubjectCode),
+      majorSubjectName: norm(fallback?.majorSubjectName || fallback?.majorSubjectCode),
+      departmentId: norm(fallback?.departmentId) || undefined,
+      departmentName: norm(fallback?.departmentName) || undefined,
+    });
+  }
+
+  const seen = new Set<string>();
+  const result: AssignedMajorSummary[] = [];
+  for (const item of rawList) {
+    const code = normUpper(item?.majorSubjectCode);
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    result.push({
+      majorSubjectId: norm(item?.majorSubjectId),
+      majorSubjectCode: code,
+      majorSubjectName: norm(item?.majorSubjectName || code),
+      departmentId: norm(item?.departmentId) || undefined,
+      departmentName: norm(item?.departmentName) || undefined,
+    });
+  }
+  return result;
+}
+
+function getAssignedMajorCodes(entity: {
+  assignedMajors?: AssignedMajorSummary[];
+  majorSubjectCode?: string;
+}): string[] {
+  const codes = new Set<string>();
+  if (Array.isArray(entity.assignedMajors)) {
+    for (const m of entity.assignedMajors) {
+      const code = normUpper(m?.majorSubjectCode);
+      if (code) codes.add(code);
+    }
+  }
+  const primary = normUpper(entity.majorSubjectCode);
+  if (primary) codes.add(primary);
+  return Array.from(codes);
 }
 
 export function buildNepEnrollmentId(session: string, semester: string, rollNumber: string): string {
@@ -156,7 +260,8 @@ export async function upsertMasterSubjectServer(
     updatedAt: now,
   };
 
-  await setDoc(doc(db, 'masterSubjects', id), record, { merge: true });
+  const cleanRecord = sanitizeFirestoreData(record);
+  await setDoc(doc(db, 'masterSubjects', id), cleanRecord, { merge: true });
   await writeNepActivityLog(
     existingData ? 'MASTER_SUBJECT_UPDATED' : 'MASTER_SUBJECT_CREATED',
     'MasterSubject',
@@ -198,7 +303,14 @@ export async function deleteMasterSubjectServer(id: string, performedBy: string)
   }
   for (const d of inchargeSnap.docs) {
     const inc = d.data() as MajorIncharge;
-    if (inc.majorSubjectId === id || normUpper(inc.majorSubjectCode) === code) {
+    const assignedCodes = getAssignedMajorCodes(inc);
+    const assignedIds = (inc.assignedMajors || []).map((m) => m.majorSubjectId);
+    if (
+      inc.majorSubjectId === id ||
+      assignedIds.includes(id) ||
+      normUpper(inc.majorSubjectCode) === code ||
+      assignedCodes.includes(code)
+    ) {
       referencedIn.push('Major Incharge Assignments');
       break;
     }
@@ -217,7 +329,15 @@ export async function deleteMasterSubjectServer(id: string, performedBy: string)
   }
   for (const d of ciaFormsSnap.docs) {
     const c = d.data() as CiaForm;
-    if (c.majorSubjectId === id || c.targetSubjectId === id || normUpper(c.majorSubjectCode) === code) {
+    const assignedCodes = getAssignedMajorCodes(c);
+    const assignedIds = (c.assignedMajors || []).map((m) => m.majorSubjectId);
+    if (
+      c.majorSubjectId === id ||
+      assignedIds.includes(id) ||
+      c.targetSubjectId === id ||
+      normUpper(c.majorSubjectCode) === code ||
+      assignedCodes.includes(code)
+    ) {
       referencedIn.push('CIA Forms');
       break;
     }
@@ -343,7 +463,8 @@ export async function upsertNepEligibilityRuleServer(
     createdBy: performedBy,
   };
 
-  await setDoc(doc(db, 'nepEligibilityRules', ruleId), rule, { merge: true });
+  const cleanRule = sanitizeFirestoreData(rule);
+  await setDoc(doc(db, 'nepEligibilityRules', ruleId), cleanRule, { merge: true });
   await writeNepActivityLog(
     existingData ? 'NEP_ELIGIBILITY_RULE_UPDATED' : 'NEP_ELIGIBILITY_RULE_CREATED',
     'NepEligibilityRule',
@@ -352,6 +473,191 @@ export async function upsertNepEligibilityRuleServer(
     performedBy
   );
   return rule;
+}
+
+export async function bulkUpsertNepEligibilityRulesServer(
+  input: {
+    rules: Array<{
+      session: string;
+      semester: string;
+      departmentId?: string;
+      departmentName?: string;
+      majorSubjectId?: string;
+      majorSubjectCode: string;
+      majorSubjectName?: string;
+      subjectType: string;
+      allowedSubjects: AllowedSubjectSummary[];
+      minSelect?: number;
+      maxSelect?: number;
+      isActive?: boolean;
+      notes?: string;
+    }>;
+    mergeExisting?: boolean;
+  },
+  performedBy: string
+): Promise<{
+  savedCount: number;
+  createdCount: number;
+  updatedCount: number;
+  rules: NepEligibilityRule[];
+}> {
+  const db = getDb();
+  const incoming = Array.isArray(input?.rules) ? input.rules : [];
+  if (incoming.length === 0) {
+    throw new Error('No valid Major-wise combination rules were provided for import.');
+  }
+
+  const [masterSnap, existingRulesSnap] = await Promise.all([
+    getDocs(collection(db, 'masterSubjects')),
+    getDocs(collection(db, 'nepEligibilityRules')),
+  ]);
+
+  const masterById = new Map<string, MasterSubject>();
+  const masterByCode = new Map<string, MasterSubject>();
+  masterSnap.docs.forEach((d) => {
+    const m = { ...(d.data() as Omit<MasterSubject, 'id'>), id: d.id };
+    masterById.set(m.id, m);
+    masterByCode.set(normUpper(m.subjectCode), m);
+  });
+
+  const existingById = new Map<string, NepEligibilityRule>();
+  existingRulesSnap.docs.forEach((d) => {
+    existingById.set(d.id, { ...(d.data() as Omit<NepEligibilityRule, 'id'>), id: d.id });
+  });
+
+  const now = new Date().toISOString();
+  const mergeExisting = Boolean(input?.mergeExisting);
+
+  // Deduplicate rules by deterministic ruleId in case payload has duplicates
+  const ruleMap = new Map<string, NepEligibilityRule>();
+  let createdCount = 0;
+  let updatedCount = 0;
+
+  for (const row of incoming) {
+    const session = norm(row.session);
+    const semester = norm(row.semester);
+    const rawMajorCode = normUpper(row.majorSubjectCode);
+    const subjectType = normUpper(row.subjectType);
+
+    if (!session || !semester || !rawMajorCode || !subjectType) {
+      throw new Error(
+        `Invalid rule row: Session, Semester, Major Subject (${rawMajorCode || 'missing'}), and Subject Type (${subjectType || 'missing'}) are required.`
+      );
+    }
+
+    const masterMajor =
+      (row.majorSubjectId ? masterById.get(norm(row.majorSubjectId)) : undefined) ||
+      masterByCode.get(rawMajorCode);
+    const majorSubjectId = norm(masterMajor?.id || row.majorSubjectId);
+    const majorSubjectCode = normUpper(masterMajor?.subjectCode || rawMajorCode);
+    const majorSubjectName = norm(masterMajor?.subjectName || row.majorSubjectName || majorSubjectCode);
+    const departmentId = norm(row.departmentId || masterMajor?.departmentId || '');
+    const departmentName = norm(row.departmentName || masterMajor?.departmentName || '');
+
+    const resolvedAllowedMap = new Map<string, AllowedSubjectSummary>();
+    const rawAllowed = Array.isArray(row.allowedSubjects) ? row.allowedSubjects : [];
+    for (const s of rawAllowed) {
+      const mSubj =
+        (s.subjectId ? masterById.get(norm(s.subjectId)) : undefined) ||
+        masterByCode.get(normUpper(s.subjectCode));
+      if (!mSubj) continue;
+      resolvedAllowedMap.set(mSubj.id, {
+        subjectId: mSubj.id,
+        subjectCode: normUpper(mSubj.subjectCode),
+        subjectName: norm(mSubj.subjectName),
+        subjectType: normUpper(mSubj.subjectType || subjectType),
+        departmentId: norm(mSubj.departmentId || ''),
+        departmentName: norm(mSubj.departmentName || ''),
+      });
+    }
+
+    if (resolvedAllowedMap.size === 0) {
+      continue;
+    }
+
+    const ruleId = `rule_${slug(session)}_${slug(semester)}_${slug(majorSubjectCode)}_${slug(subjectType)}`;
+    const existingData = ruleMap.get(ruleId) || existingById.get(ruleId) || null;
+
+    if (mergeExisting && existingData && Array.isArray(existingData.allowedSubjects)) {
+      for (const prev of existingData.allowedSubjects) {
+        if (!prev?.subjectId) continue;
+        if (!resolvedAllowedMap.has(prev.subjectId)) {
+          resolvedAllowedMap.set(prev.subjectId, {
+            subjectId: norm(prev.subjectId),
+            subjectCode: normUpper(prev.subjectCode),
+            subjectName: norm(prev.subjectName),
+            subjectType: normUpper(prev.subjectType || subjectType),
+            departmentId: norm(prev.departmentId || ''),
+            departmentName: norm(prev.departmentName || ''),
+          });
+        }
+      }
+    }
+
+    const cleanAllowed = Array.from(resolvedAllowedMap.values()).sort((a, b) =>
+      a.subjectCode.localeCompare(b.subjectCode)
+    );
+    const minSelect = Math.max(0, Math.min(Number(row.minSelect ?? 1), cleanAllowed.length));
+    const maxSelect = Math.max(minSelect, Math.min(Number(row.maxSelect ?? 1), cleanAllowed.length));
+
+    const rule: NepEligibilityRule = {
+      id: ruleId,
+      session,
+      semester,
+      departmentId: departmentId || existingData?.departmentId || '',
+      departmentName: departmentName || existingData?.departmentName || '',
+      majorSubjectId,
+      majorSubjectCode,
+      majorSubjectName,
+      subjectType,
+      allowedSubjectIds: cleanAllowed.map((s) => s.subjectId),
+      allowedSubjects: cleanAllowed,
+      minSelect,
+      maxSelect,
+      isActive: row.isActive !== undefined ? Boolean(row.isActive) : true,
+      notes: norm(row.notes || existingData?.notes || 'Imported via Excel combination sheet'),
+      createdAt: existingData?.createdAt || now,
+      updatedAt: now,
+      createdBy: performedBy,
+    };
+
+    if (!ruleMap.has(ruleId)) {
+      if (existingById.has(ruleId)) updatedCount++;
+      else createdCount++;
+    }
+    ruleMap.set(ruleId, rule);
+  }
+
+  const finalRules = Array.from(ruleMap.values());
+  if (finalRules.length === 0) {
+    throw new Error('None of the uploaded rows matched active subjects in Central Subject Master.');
+  }
+
+  // Commit in chunked Firestore batches (safe limit: 350 writes per batch)
+  const CHUNK_SIZE = 350;
+  for (let i = 0; i < finalRules.length; i += CHUNK_SIZE) {
+    const chunk = finalRules.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const rule of chunk) {
+      batch.set(doc(db, 'nepEligibilityRules', rule.id), sanitizeFirestoreData(rule), { merge: true });
+    }
+    await batch.commit();
+  }
+
+  await writeNepActivityLog(
+    'NEP_ELIGIBILITY_RULES_BULK_IMPORTED',
+    'NepEligibilityRule',
+    'bulk_import',
+    `Bulk imported ${finalRules.length} Major-wise eligibility rule(s) via Excel (${createdCount} new, ${updatedCount} updated, mode: ${mergeExisting ? 'merge' : 'replace'}).`,
+    performedBy
+  );
+
+  return {
+    savedCount: finalRules.length,
+    createdCount,
+    updatedCount,
+    rules: finalRules,
+  };
 }
 
 export async function deleteNepEligibilityRuleServer(ruleId: string, performedBy: string): Promise<void> {
@@ -384,24 +690,27 @@ export async function upsertMajorInchargeServer(
   performedBy: string
 ): Promise<MajorIncharge> {
   const db = getDb();
+  const existingSnap = input.id ? await getDoc(doc(db, 'majorIncharges', norm(input.id))) : null;
+  const existing = existingSnap?.exists() ? (existingSnap.data() as MajorIncharge) : null;
+
+  const assignedMajors = normalizeAssignedMajors(input, existing);
+  const primaryMajor = assignedMajors[0];
   const inchargeName = norm(input.inchargeName);
-  const departmentId = norm(input.departmentId);
-  const departmentName = norm(input.departmentName);
-  const majorSubjectCode = normUpper(input.majorSubjectCode);
-  const majorSubjectName = norm(input.majorSubjectName);
-  const majorSubjectId = norm(input.majorSubjectId);
+  const departmentId = norm(input.departmentId) || norm(primaryMajor?.departmentId) || existing?.departmentId || '';
+  const departmentName = norm(input.departmentName) || norm(primaryMajor?.departmentName) || existing?.departmentName || '';
+  const majorSubjectCode = primaryMajor?.majorSubjectCode || '';
+  const majorSubjectName = primaryMajor?.majorSubjectName || majorSubjectCode;
+  const majorSubjectId = primaryMajor?.majorSubjectId || '';
   const session = norm(input.session);
   const semester = norm(input.semester);
 
-  if (!inchargeName || !departmentId || !majorSubjectCode || !session || !semester) {
-    throw new Error('Incharge Name, Department, Major Subject, Session, and Semester are required.');
+  if (!inchargeName || !departmentId || assignedMajors.length === 0 || !session || !semester) {
+    throw new Error('Incharge Name, Department, at least one Major Subject, Session, and Semester are required.');
   }
 
   const id =
     input.id ||
     `inc_${slug(session)}_${slug(semester)}_${slug(majorSubjectCode)}_${crypto.randomBytes(3).toString('hex')}`;
-  const existingSnap = input.id ? await getDoc(doc(db, 'majorIncharges', id)) : null;
-  const existing = existingSnap?.exists() ? (existingSnap.data() as MajorIncharge) : null;
   const now = new Date().toISOString();
 
   const token =
@@ -420,6 +729,7 @@ export async function upsertMajorInchargeServer(
     majorSubjectId: majorSubjectId || existing?.majorSubjectId || '',
     majorSubjectCode,
     majorSubjectName: majorSubjectName || existing?.majorSubjectName || majorSubjectCode,
+    assignedMajors,
     session,
     semester,
     permissions: {
@@ -436,15 +746,16 @@ export async function upsertMajorInchargeServer(
     createdBy: existing?.createdBy || performedBy,
   };
 
-  await setDoc(doc(db, 'majorIncharges', id), record, { merge: true });
+  const cleanRecord = sanitizeFirestoreData(record);
+  await setDoc(doc(db, 'majorIncharges', id), cleanRecord, { merge: true });
   await writeNepActivityLog(
     existing ? 'MAJOR_INCHARGE_UPDATED' : 'MAJOR_INCHARGE_ASSIGNED',
     'MajorIncharge',
     id,
-    `${existing ? 'Updated' : 'Assigned'} Major Incharge "${inchargeName}" for ${majorSubjectCode} (${session}, ${semester})`,
+    `${existing ? 'Updated' : 'Assigned'} Major Incharge "${inchargeName}" for ${assignedMajors.map((m) => m.majorSubjectCode).join(', ')} (${session}, ${semester})`,
     performedBy
   );
-  return record;
+  return cleanRecord;
 }
 
 // ==================== CANONICAL NEP STUDENT ENROLLMENTS & SYNC ====================
@@ -454,6 +765,7 @@ export async function listNepStudentEnrollmentsServer(filters?: {
   semester?: string;
   departmentId?: string;
   majorSubjectCode?: string;
+  majorSubjectCodes?: string[];
 }): Promise<NepStudentEnrollment[]> {
   const db = getDb();
   const snap = await getDocs(collection(db, 'nepStudentEnrollments'));
@@ -468,7 +780,10 @@ export async function listNepStudentEnrollmentsServer(filters?: {
   if (filters?.departmentId && filters.departmentId !== 'ALL') {
     list = list.filter((s) => s.departmentId === filters.departmentId);
   }
-  if (filters?.majorSubjectCode && filters.majorSubjectCode !== 'ALL') {
+  if (Array.isArray(filters?.majorSubjectCodes) && filters.majorSubjectCodes.length > 0) {
+    const codeSet = new Set(filters.majorSubjectCodes.map((c) => normUpper(c)).filter(Boolean));
+    list = list.filter((s) => codeSet.has(normUpper(s.majorSubjectCode)));
+  } else if (filters?.majorSubjectCode && filters.majorSubjectCode !== 'ALL') {
     list = list.filter((s) => normUpper(s.majorSubjectCode) === normUpper(filters.majorSubjectCode));
   }
 
@@ -490,6 +805,8 @@ export async function upsertNepStudentEnrollmentsBatchServer(
     majorSubjectName: string;
     sourceStudentId?: string;
     sourcePaperStudentId?: string;
+    selectedSubjects?: Record<string, NepSubjectSelectionItem[]>;
+    subjectUpdateStatus?: 'pending' | 'draft' | 'submitted';
   }>,
   performedBy: string
 ): Promise<{ upsertedCount: number; createdCount: number; updatedCount: number }> {
@@ -498,9 +815,28 @@ export async function upsertNepStudentEnrollmentsBatchServer(
     return { upsertedCount: 0, createdCount: 0, updatedCount: 0 };
   }
 
-  const existingSnap = await getDocs(collection(db, 'nepStudentEnrollments'));
+  const uniqueIds = Array.from(
+    new Set(
+      items
+        .map((item) => {
+          const cleanRoll = normUpper(item.rollNumber);
+          const cleanSession = norm(item.session);
+          const cleanSemester = norm(item.semester);
+          if (!cleanRoll || !cleanSession || !cleanSemester) return '';
+          return buildNepEnrollmentId(cleanSession, cleanSemester, cleanRoll);
+        })
+        .filter(Boolean)
+    )
+  );
   const existingMap = new Map<string, NepStudentEnrollment>();
-  existingSnap.docs.forEach((d) => existingMap.set(d.id, d.data() as NepStudentEnrollment));
+  const READ_CHUNK = 40;
+  for (let r = 0; r < uniqueIds.length; r += READ_CHUNK) {
+    const slice = uniqueIds.slice(r, r + READ_CHUNK);
+    const snaps = await Promise.all(slice.map((docId) => getDoc(doc(db, 'nepStudentEnrollments', docId))));
+    snaps.forEach((snap) => {
+      if (snap.exists()) existingMap.set(snap.id, snap.data() as NepStudentEnrollment);
+    });
+  }
 
   const now = new Date().toISOString();
   let createdCount = 0;
@@ -522,6 +858,51 @@ export async function upsertNepStudentEnrollmentsBatchServer(
       if (prev) updatedCount++;
       else createdCount++;
 
+      // Safely apply optional pre-filled subject allocations from Excel without downgrading locked/verified students
+      const incomingSubjects = item.selectedSubjects && typeof item.selectedSubjects === 'object'
+        ? item.selectedSubjects
+        : undefined;
+      const hasIncomingSubjects = Boolean(
+        incomingSubjects &&
+          Object.values(incomingSubjects).some((arr) => Array.isArray(arr) && arr.length > 0)
+      );
+      const prevLocked = Boolean(prev?.subjectSelectionsLocked) || prev?.subjectUpdateStatus === 'verified';
+
+      let nextSelectedSubjects: Record<string, NepSubjectSelectionItem[]> = prev?.selectedSubjects || {};
+      let nextStatus = prev?.subjectUpdateStatus || 'pending';
+      let nextLocked = prev?.subjectSelectionsLocked ?? false;
+      let nextLastUpdateAt = prev?.lastSubjectUpdateAt;
+      let nextLastUpdateBy = prev?.lastSubjectUpdateBy;
+
+      if (hasIncomingSubjects && incomingSubjects) {
+        const sanitizedIncoming: Record<string, NepSubjectSelectionItem[]> = {};
+        for (const [tKey, list] of Object.entries(incomingSubjects)) {
+          const cleanType = normUpper(tKey);
+          if (!cleanType || !Array.isArray(list) || list.length === 0) continue;
+          sanitizedIncoming[cleanType] = list.map((sub) => ({
+            subjectId: norm(sub.subjectId),
+            subjectCode: normUpper(sub.subjectCode),
+            subjectName: norm(sub.subjectName),
+            subjectType: cleanType,
+          }));
+        }
+
+        if (Object.keys(sanitizedIncoming).length > 0 && !prevLocked) {
+          nextSelectedSubjects = { ...(prev?.selectedSubjects || {}), ...sanitizedIncoming };
+          if (item.subjectUpdateStatus === 'submitted') {
+            nextStatus = 'submitted';
+            nextLocked = true;
+            nextLastUpdateAt = now;
+            nextLastUpdateBy = performedBy;
+          } else if (item.subjectUpdateStatus === 'draft') {
+            nextStatus = prev?.subjectUpdateStatus === 'submitted' ? 'submitted' : 'draft';
+            nextLocked = nextStatus === 'submitted';
+            nextLastUpdateAt = now;
+            nextLastUpdateBy = performedBy;
+          }
+        }
+      }
+
       const docPayload: NepStudentEnrollment = {
         id,
         rollNumber: cleanRoll,
@@ -535,13 +916,13 @@ export async function upsertNepStudentEnrollmentsBatchServer(
         majorSubjectId: norm(item.majorSubjectId) || prev?.majorSubjectId || '',
         majorSubjectCode: normUpper(item.majorSubjectCode) || prev?.majorSubjectCode || '',
         majorSubjectName: norm(item.majorSubjectName) || prev?.majorSubjectName || '',
-        selectedSubjects: prev?.selectedSubjects || {},
-        subjectUpdateStatus: prev?.subjectUpdateStatus || 'pending',
+        selectedSubjects: nextSelectedSubjects,
+        subjectUpdateStatus: nextStatus,
         inchargeAssignmentId: prev?.inchargeAssignmentId || '',
         inchargeName: prev?.inchargeName || '',
-        lastSubjectUpdateAt: prev?.lastSubjectUpdateAt,
-        lastSubjectUpdateBy: prev?.lastSubjectUpdateBy,
-        subjectSelectionsLocked: prev?.subjectSelectionsLocked ?? false,
+        lastSubjectUpdateAt: nextLastUpdateAt,
+        lastSubjectUpdateBy: nextLastUpdateBy,
+        subjectSelectionsLocked: nextLocked,
         ciaMismatchAlert: prev?.ciaMismatchAlert ?? false,
         ciaMismatchDetails: prev?.ciaMismatchDetails || '',
         sourceStudentId: item.sourceStudentId || prev?.sourceStudentId || '',
@@ -550,7 +931,7 @@ export async function upsertNepStudentEnrollmentsBatchServer(
         updatedAt: now,
       };
 
-      batch.set(doc(db, 'nepStudentEnrollments', id), docPayload, { merge: true });
+      batch.set(doc(db, 'nepStudentEnrollments', id), sanitizeFirestoreData(docPayload), { merge: true });
     }
 
     await batch.commit();
@@ -565,6 +946,44 @@ export async function upsertNepStudentEnrollmentsBatchServer(
   );
 
   return { upsertedCount: createdCount + updatedCount, createdCount, updatedCount };
+}
+
+export async function deleteNepStudentEnrollmentServer(
+  enrollmentId: string,
+  performedBy: string
+): Promise<void> {
+  const db = getDb();
+  const cleanId = norm(enrollmentId);
+  if (!cleanId) throw new Error('Enrollment ID is required.');
+  const ref = doc(db, 'nepStudentEnrollments', cleanId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) throw new Error('NEP student profile not found.');
+
+  const data = snap.data() as NepStudentEnrollment;
+  const ciaSnap = await getDocs(collection(db, 'ciaMarks'));
+  const hasCiaMarks = ciaSnap.docs.some((d) => {
+    const m = d.data() as CiaMarkRecord;
+    return (
+      m.nepEnrollmentId === cleanId ||
+      (normUpper(m.rollNumber) === normUpper(data.rollNumber) &&
+        norm(m.session) === norm(data.session) &&
+        normUpper(m.semester) === normUpper(data.semester))
+    );
+  });
+  if (hasCiaMarks) {
+    throw new Error(
+      `Cannot delete ${data.studentName} (${data.rollNumber}) because CIA marks already exist for this student.`
+    );
+  }
+
+  await deleteDoc(ref);
+  await writeNepActivityLog(
+    'NEP_STUDENT_ENROLLMENT_DELETED',
+    'NepStudentEnrollment',
+    cleanId,
+    `Deleted NEP student profile ${data.studentName} (${data.rollNumber}, ${data.majorSubjectCode}, ${data.session} ${data.semester}).`,
+    performedBy
+  );
 }
 
 // ==================== TOKEN SCOPE & AUTHORIZATION VALIDATION ====================
@@ -583,6 +1002,7 @@ async function assertInchargeScopePermission(
     semester: string;
     departmentId: string;
     majorSubjectCode: string;
+    majorSubjectCodes?: string[];
   },
   requiredPerm: 'subjectUpdate' | 'ciaMarks'
 ): Promise<MajorIncharge | null> {
@@ -599,12 +1019,18 @@ async function assertInchargeScopePermission(
   if (isExpired(inc.tokenExpiresAt)) {
     throw new Error('This Incharge access link has expired.');
   }
+  const allowedCodes = new Set(getAssignedMajorCodes(inc));
+  const requestedCodes =
+    Array.isArray(expectedScope.majorSubjectCodes) && expectedScope.majorSubjectCodes.length > 0
+      ? expectedScope.majorSubjectCodes.map((c) => normUpper(c)).filter(Boolean)
+      : [normUpper(expectedScope.majorSubjectCode)].filter(Boolean);
+  const allRequestedAllowed = requestedCodes.every((code) => allowedCodes.has(code));
   if (
     norm(inc.session) !== norm(expectedScope.session) ||
     normUpper(inc.semester) !== normUpper(expectedScope.semester) ||
-    normUpper(inc.majorSubjectCode) !== normUpper(expectedScope.majorSubjectCode)
+    !allRequestedAllowed
   ) {
-    throw new Error('Authorization scope mismatch: Incharge assignment does not match requested Major/Session/Semester.');
+    throw new Error('Authorization scope mismatch: Incharge assignment does not match requested Major(s)/Session/Semester.');
   }
   if (!inc.permissions?.[requiredPerm]) {
     throw new Error(
@@ -633,28 +1059,47 @@ export async function createOrUpdateSubjectUpdateFormServer(
   const db = getDb();
   const session = norm(input.session);
   const semester = norm(input.semester);
-  const departmentId = norm(input.departmentId);
-  const majorSubjectCode = normUpper(input.majorSubjectCode);
-  const majorSubjectName = norm(input.majorSubjectName || majorSubjectCode);
-  const majorSubjectId = norm(input.majorSubjectId);
+  const existingSnap = input.id ? await getDoc(doc(db, 'nepSubjectUpdateForms', norm(input.id))) : null;
+  const existing = existingSnap?.exists() ? (existingSnap.data() as NepSubjectUpdateForm) : null;
+
+  const assignedMajors = normalizeAssignedMajors(input, existing);
+  const primaryMajor = assignedMajors[0];
+  const departmentId = norm(input.departmentId) || norm(primaryMajor?.departmentId) || existing?.departmentId || '';
+  const majorSubjectCode = primaryMajor?.majorSubjectCode || '';
+  const majorSubjectName = primaryMajor?.majorSubjectName || majorSubjectCode;
+  const majorSubjectId = primaryMajor?.majorSubjectId || '';
+  const majorCodes = assignedMajors.map((m) => m.majorSubjectCode);
   const inchargeName = norm(input.inchargeName) || 'Admin Managed';
 
-  if (!session || !semester || !majorSubjectCode) {
-    throw new Error('Session, Semester, and Major Subject are required.');
+  if (!session || !semester || assignedMajors.length === 0) {
+    throw new Error('Session, Semester, and at least one Major Subject are required.');
+  }
+
+  const effectiveInchargeId = input.inchargeId !== undefined ? input.inchargeId : existing?.inchargeId;
+  if (effectiveInchargeId) {
+    await assertInchargeScopePermission(
+      effectiveInchargeId,
+      {
+        session,
+        semester,
+        departmentId,
+        majorSubjectCode,
+        majorSubjectCodes: majorCodes,
+      },
+      'subjectUpdate'
+    );
   }
 
   const id =
     input.id ||
     `su_${slug(session)}_${slug(semester)}_${slug(majorSubjectCode)}_${crypto.randomBytes(3).toString('hex')}`;
-  const existingSnap = input.id ? await getDoc(doc(db, 'nepSubjectUpdateForms', id)) : null;
-  const existing = existingSnap?.exists() ? (existingSnap.data() as NepSubjectUpdateForm) : null;
   const now = new Date().toISOString();
 
-  // Scope count check
+  // Scope count check across ALL allotted Majors
   const scopedStudents = await listNepStudentEnrollmentsServer({
     session,
     semester,
-    majorSubjectCode,
+    majorSubjectCodes: majorCodes,
   });
 
   const draftCount = scopedStudents.filter((s) => s.subjectUpdateStatus === 'draft').length;
@@ -666,18 +1111,22 @@ export async function createOrUpdateSubjectUpdateFormServer(
       ? generateSecurePortalToken('su')
       : existing.accessToken;
 
+  const defaultTitle =
+    assignedMajors.length > 1
+      ? `${session} ${semester} - ${assignedMajors.map((m) => m.majorSubjectCode).join(', ')} Subject Update`
+      : `${session} ${semester} - ${majorSubjectName} (${majorSubjectCode}) Subject Update`;
+
   const form: NepSubjectUpdateForm = {
     id,
-    title:
-      norm(input.title) ||
-      `${session} ${semester} - ${majorSubjectName} (${majorSubjectCode}) Subject Update`,
+    title: norm(input.title) || defaultTitle,
     session,
     semester,
-    departmentId: departmentId || existing?.departmentId || '',
-    departmentName: norm(input.departmentName || existing?.departmentName || ''),
+    departmentId,
+    departmentName: norm(input.departmentName || primaryMajor?.departmentName || existing?.departmentName || ''),
     majorSubjectId: majorSubjectId || existing?.majorSubjectId || '',
     majorSubjectCode,
     majorSubjectName,
+    assignedMajors,
     inchargeId: input.inchargeId ?? existing?.inchargeId,
     inchargeName,
     inchargeEmail: norm(input.inchargeEmail ?? existing?.inchargeEmail ?? ''),
@@ -693,7 +1142,7 @@ export async function createOrUpdateSubjectUpdateFormServer(
     instructions:
       norm(input.instructions) ||
       existing?.instructions ||
-      '1. Verify each student belonging to your assigned Major subject.\n2. Assign only Major-permitted subjects per category.\n3. Save Draft or Final Submit once verified.',
+      '1. Verify each student belonging to your assigned Major subject(s).\n2. Assign only Major-permitted subjects per category.\n3. Save Draft or Final Submit once verified.',
     submittedAt: existing?.submittedAt,
     submittedBy: existing?.submittedBy,
     unlockedAt: existing?.unlockedAt,
@@ -702,15 +1151,16 @@ export async function createOrUpdateSubjectUpdateFormServer(
     updatedAt: now,
   };
 
-  await setDoc(doc(db, 'nepSubjectUpdateForms', id), form, { merge: true });
+  const cleanForm = sanitizeFirestoreData(form);
+  await setDoc(doc(db, 'nepSubjectUpdateForms', id), cleanForm, { merge: true });
   await writeNepActivityLog(
     existing ? 'SUBJECT_UPDATE_FORM_UPDATED' : 'SUBJECT_UPDATE_FORM_CREATED',
     'NepSubjectUpdate',
     id,
-    `${existing ? 'Updated' : 'Created'} Subject Update link form for Major ${majorSubjectCode} (${session}, ${semester}) - Incharge: ${inchargeName}`,
+    `${existing ? 'Updated' : 'Created'} Subject Update link form for Major(s) ${majorCodes.join(', ')} (${session}, ${semester}) - Incharge: ${inchargeName}`,
     performedBy
   );
-  return form;
+  return cleanForm;
 }
 
 export async function getSubjectUpdatePortalPayloadByTokenServer(token: string) {
@@ -735,6 +1185,9 @@ export async function getSubjectUpdatePortalPayloadByTokenServer(token: string) 
     throw new Error('This Subject Update link has expired. Please request a fresh link from Administrator.');
   }
 
+  const majorCodes = getAssignedMajorCodes(form);
+  const majorCodeSet = new Set(majorCodes);
+
   await assertInchargeScopePermission(
     form.inchargeId,
     {
@@ -742,16 +1195,17 @@ export async function getSubjectUpdatePortalPayloadByTokenServer(token: string) 
       semester: form.semester,
       departmentId: form.departmentId,
       majorSubjectCode: form.majorSubjectCode,
+      majorSubjectCodes: majorCodes,
     },
     'subjectUpdate'
   );
 
-  // Strict server-side scoping: ONLY students matching this form's Session, Semester & Major Subject
+  // Strict server-side scoping: ONLY students & rules matching this form's Session, Semester & allotted Major Subject(s)
   const [students, allRules] = await Promise.all([
     listNepStudentEnrollmentsServer({
       session: form.session,
       semester: form.semester,
-      majorSubjectCode: form.majorSubjectCode,
+      majorSubjectCodes: majorCodes,
     }),
     listNepEligibilityRulesServer(),
   ]);
@@ -761,7 +1215,7 @@ export async function getSubjectUpdatePortalPayloadByTokenServer(token: string) 
       r.isActive !== false &&
       norm(r.session) === norm(form.session) &&
       normUpper(r.semester) === normUpper(form.semester) &&
-      normUpper(r.majorSubjectCode) === normUpper(form.majorSubjectCode)
+      majorCodeSet.has(normUpper(r.majorSubjectCode))
   );
 
   return {
@@ -805,38 +1259,44 @@ export async function saveSubjectUpdateSelectionsServer(params: {
     throw new Error('Unauthorized: Valid Subject Update token or Administrator session required.');
   }
 
-  // Load rules strictly matching (session, semester, majorSubjectCode)
+  const formMajorCodes = getAssignedMajorCodes(form);
+  const formMajorCodeSet = new Set(formMajorCodes);
+
+  // Load rules strictly matching (session, semester, and ANY allotted majorSubjectCode), keyed per Major -> subjectType
   const allRules = await listNepEligibilityRulesServer();
-  const activeRules = allRules.filter(
-    (r) =>
+  const rulesByMajorAndType = new Map<string, Map<string, NepEligibilityRule>>();
+  for (const r of allRules) {
+    const rMajor = normUpper(r.majorSubjectCode);
+    if (
       r.isActive !== false &&
       norm(r.session) === norm(form.session) &&
       normUpper(r.semester) === normUpper(form.semester) &&
-      normUpper(r.majorSubjectCode) === normUpper(form.majorSubjectCode)
-  );
-  const rulesByType = new Map<string, NepEligibilityRule>();
-  activeRules.forEach((r) => rulesByType.set(normUpper(r.subjectType), r));
+      formMajorCodeSet.has(rMajor)
+    ) {
+      if (!rulesByMajorAndType.has(rMajor)) {
+        rulesByMajorAndType.set(rMajor, new Map());
+      }
+      rulesByMajorAndType.get(rMajor)!.set(normUpper(r.subjectType), r);
+    }
+  }
 
-  // Load strict scoped students for validation
+  // Load strict scoped students across ALL allotted Majors
   const scopedStudents = await listNepStudentEnrollmentsServer({
     session: form.session,
     semester: form.semester,
-    majorSubjectCode: form.majorSubjectCode,
+    majorSubjectCodes: formMajorCodes,
   });
   const studentMap = new Map<string, NepStudentEnrollment>();
   scopedStudents.forEach((s) => studentMap.set(s.id, s));
 
   // Check existing CIA marks for mismatch preservation (do NOT delete CIA marks if subject selection changes!)
   const existingCiaMarksSnap = await getDocs(
-    query(
-      collection(db, 'ciaMarks'),
-      where('session', '==', form.session),
-      where('majorSubjectCode', '==', form.majorSubjectCode)
-    )
+    query(collection(db, 'ciaMarks'), where('session', '==', form.session))
   );
   const ciaMarksByEnrollment = new Map<string, CiaMarkRecord[]>();
   existingCiaMarksSnap.docs.forEach((d) => {
     const m = { id: d.id, ...(d.data() as Omit<CiaMarkRecord, 'id'>) };
+    if (!formMajorCodeSet.has(normUpper(m.majorSubjectCode))) return;
     if (!ciaMarksByEnrollment.has(m.nepEnrollmentId)) {
       ciaMarksByEnrollment.set(m.nepEnrollmentId, []);
     }
@@ -865,7 +1325,7 @@ export async function saveSubjectUpdateSelectionsServer(params: {
     const student = studentMap.get(entry.nepEnrollmentId);
     if (!student) {
       validationErrors.push(
-        `Scope violation: Student record "${entry.nepEnrollmentId}" does not belong to Major ${form.majorSubjectCode} (${form.session}, ${form.semester}).`
+        `Scope violation: Student record "${entry.nepEnrollmentId}" does not belong to allotted Major(s) ${formMajorCodes.join(', ')} (${form.session}, ${form.semester}).`
       );
       continue;
     }
@@ -877,8 +1337,11 @@ export async function saveSubjectUpdateSelectionsServer(params: {
       continue;
     }
 
+    const studentMajorCode = normUpper(student.majorSubjectCode);
+    const rulesByType = rulesByMajorAndType.get(studentMajorCode) || new Map<string, NepEligibilityRule>();
+
     const normalizedAllocations: Record<string, NepSubjectSelectionItem[]> = {};
-    const selectedCodesSet = new Set<string>([normUpper(student.majorSubjectCode)]);
+    const selectedCodesSet = new Set<string>([studentMajorCode]);
 
     for (const [rawType, rawItems] of Object.entries(entry.allocations || {})) {
       const sType = normUpper(rawType);
@@ -887,7 +1350,7 @@ export async function saveSubjectUpdateSelectionsServer(params: {
 
       if (items.length > 0 && !rule && sType !== 'MJC') {
         validationErrors.push(
-          `Roll ${student.rollNumber}: No active Major-wise eligibility rule configured for "${sType}" under Major ${form.majorSubjectCode}.`
+          `Roll ${student.rollNumber}: No active Major-wise eligibility rule configured for "${sType}" under Major ${studentMajorCode}.`
         );
         continue;
       }
@@ -901,7 +1364,7 @@ export async function saveSubjectUpdateSelectionsServer(params: {
           );
           if (!permitted) {
             validationErrors.push(
-              `Roll ${student.rollNumber}: Subject "${item.subjectName || itemCode}" is NOT permitted under ${sType} for Major ${form.majorSubjectCode}.`
+              `Roll ${student.rollNumber}: Subject "${item.subjectName || itemCode}" is NOT permitted under ${sType} for Major ${studentMajorCode}.`
             );
             continue;
           }
@@ -941,8 +1404,9 @@ export async function saveSubjectUpdateSelectionsServer(params: {
       }
     }
 
-    if ((params.actionMode === 'submit' || params.actionMode === 'verify') && activeRules.length > 0) {
-      for (const rule of activeRules) {
+    const studentActiveRules = Array.from(rulesByType.values());
+    if ((params.actionMode === 'submit' || params.actionMode === 'verify') && studentActiveRules.length > 0) {
+      for (const rule of studentActiveRules) {
         const sType = normUpper(rule.subjectType);
         const count = (normalizedAllocations[sType] || []).length;
         if (rule.minSelect > 0 && count < rule.minSelect) {
@@ -1047,24 +1511,25 @@ export async function saveSubjectUpdateSelectionsServer(params: {
     const chunk = plannedWrites.slice(i, i + MAX_OPS_PER_BATCH);
     const batch = writeBatch(db);
     for (const op of chunk) {
+      const safeData = sanitizeFirestoreData(op.data);
       if (op.type === 'set') {
         if (op.merge) {
-          batch.set(op.ref, op.data, { merge: true });
+          batch.set(op.ref, safeData, { merge: true });
         } else {
-          batch.set(op.ref, op.data);
+          batch.set(op.ref, safeData);
         }
       } else {
-        batch.update(op.ref, op.data);
+        batch.update(op.ref, safeData);
       }
     }
     await batch.commit();
   }
 
-  // Recompute counts on Subject Update Form
+  // Recompute counts on Subject Update Form across ALL allotted Majors
   const refreshedStudents = await listNepStudentEnrollmentsServer({
     session: form.session,
     semester: form.semester,
-    majorSubjectCode: form.majorSubjectCode,
+    majorSubjectCodes: formMajorCodes,
   });
 
   const draftCount = refreshedStudents.filter((s) => s.subjectUpdateStatus === 'draft').length;
@@ -1085,12 +1550,12 @@ export async function saveSubjectUpdateSelectionsServer(params: {
     updatedFormFields.submittedBy = actor;
   }
 
-  await updateDoc(doc(db, 'nepSubjectUpdateForms', form.id), updatedFormFields);
+  await updateDoc(doc(db, 'nepSubjectUpdateForms', form.id), sanitizeFirestoreData(updatedFormFields));
   await writeNepActivityLog(
     params.actionMode === 'submit' ? 'SUBJECT_UPDATE_FINAL_SUBMITTED' : 'SUBJECT_UPDATE_SAVED',
     'NepSubjectUpdate',
     form.id,
-    `${actor} saved Subject Update (${params.actionMode}) for ${savedCount} students in ${form.majorSubjectCode} (${form.session}, ${form.semester}).`,
+    `${actor} saved Subject Update (${params.actionMode}) for ${savedCount} students in ${formMajorCodes.join(', ')} (${form.session}, ${form.semester}).`,
     actor
   );
 
@@ -1111,6 +1576,7 @@ export async function unlockSubjectUpdateFormServer(
   const fSnap = await getDoc(fRef);
   if (!fSnap.exists()) throw new Error('Subject Update form not found.');
   const form = fSnap.data() as NepSubjectUpdateForm;
+  const majorCodes = getAssignedMajorCodes(form);
   const now = new Date().toISOString();
 
   await updateDoc(fRef, {
@@ -1123,7 +1589,7 @@ export async function unlockSubjectUpdateFormServer(
   const scoped = await listNepStudentEnrollmentsServer({
     session: form.session,
     semester: form.semester,
-    majorSubjectCode: form.majorSubjectCode,
+    majorSubjectCodes: majorCodes,
   });
 
   const targetRolls = rollNumbers ? new Set(rollNumbers.map(normUpper)) : null;
@@ -1143,7 +1609,7 @@ export async function unlockSubjectUpdateFormServer(
     'SUBJECT_UPDATE_UNLOCKED',
     'NepSubjectUpdate',
     formId,
-    `Admin ${adminUsername} unlocked Subject Update for ${form.majorSubjectCode} (${toUnlock.length} students).`,
+    `Admin ${adminUsername} unlocked Subject Update for ${majorCodes.join(', ')} (${toUnlock.length} students).`,
     adminUsername
   );
 }
@@ -1214,15 +1680,21 @@ export async function createOrUpdateCiaFormServer(
   const db = getDb();
   const session = norm(input.session);
   const semester = norm(input.semester);
-  const departmentId = norm(input.departmentId);
-  const majorSubjectCode = normUpper(input.majorSubjectCode);
-  const majorSubjectName = norm(input.majorSubjectName || majorSubjectCode);
+  const existingSnap = input.id ? await getDoc(doc(db, 'ciaForms', norm(input.id))) : null;
+  const existing = existingSnap?.exists() ? (existingSnap.data() as CiaForm) : null;
+
+  const assignedMajors = normalizeAssignedMajors(input, existing);
+  const primaryMajor = assignedMajors[0];
+  const departmentId = norm(input.departmentId) || norm(primaryMajor?.departmentId) || existing?.departmentId || '';
+  const majorSubjectCode = primaryMajor?.majorSubjectCode || '';
+  const majorSubjectName = primaryMajor?.majorSubjectName || majorSubjectCode;
+  const majorCodes = assignedMajors.map((m) => m.majorSubjectCode);
   const inchargeName = norm(input.inchargeName) || 'Admin Managed';
   const maxMarks = Number(input.maxMarks ?? 30);
   const minPassingMarks = Number(input.minPassingMarks ?? Math.round(maxMarks * 0.4));
 
-  if (!session || !semester || !majorSubjectCode) {
-    throw new Error('Session, Semester, and Major Subject are required.');
+  if (!session || !semester || assignedMajors.length === 0) {
+    throw new Error('Session, Semester, and at least one Major Subject are required.');
   }
   if (!Number.isFinite(maxMarks) || maxMarks <= 0) {
     throw new Error('CIA Full Marks must be greater than 0.');
@@ -1231,17 +1703,30 @@ export async function createOrUpdateCiaFormServer(
     throw new Error('CIA Minimum Passing Marks must be between 0 and Full Marks.');
   }
 
+  const effectiveInchargeId = input.inchargeId !== undefined ? input.inchargeId : existing?.inchargeId;
+  if (effectiveInchargeId) {
+    await assertInchargeScopePermission(
+      effectiveInchargeId,
+      {
+        session,
+        semester,
+        departmentId,
+        majorSubjectCode,
+        majorSubjectCodes: majorCodes,
+      },
+      'ciaMarks'
+    );
+  }
+
   const id =
     input.id ||
     `ciaf_${slug(session)}_${slug(semester)}_${slug(majorSubjectCode)}_${crypto.randomBytes(3).toString('hex')}`;
-  const existingSnap = input.id ? await getDoc(doc(db, 'ciaForms', id)) : null;
-  const existing = existingSnap?.exists() ? (existingSnap.data() as CiaForm) : null;
   const now = new Date().toISOString();
 
   const scopedStudents = await listNepStudentEnrollmentsServer({
     session,
     semester,
-    majorSubjectCode,
+    majorSubjectCodes: majorCodes,
   });
 
   const accessToken =
@@ -1249,18 +1734,22 @@ export async function createOrUpdateCiaFormServer(
       ? generateSecurePortalToken('cia')
       : existing.accessToken;
 
+  const defaultTitle =
+    assignedMajors.length > 1
+      ? `${session} ${semester} - ${majorCodes.join(', ')} CIA Evaluation`
+      : `${session} ${semester} - ${majorSubjectName} (${majorSubjectCode}) CIA Evaluation`;
+
   const form: CiaForm = {
     id,
-    title:
-      norm(input.title) ||
-      `${session} ${semester} - ${majorSubjectName} (${majorSubjectCode}) CIA Evaluation`,
+    title: norm(input.title) || defaultTitle,
     session,
     semester,
-    departmentId: departmentId || existing?.departmentId || '',
-    departmentName: norm(input.departmentName || existing?.departmentName || ''),
-    majorSubjectId: norm(input.majorSubjectId || existing?.majorSubjectId || ''),
+    departmentId,
+    departmentName: norm(input.departmentName || primaryMajor?.departmentName || existing?.departmentName || ''),
+    majorSubjectId: norm(primaryMajor?.majorSubjectId || existing?.majorSubjectId || ''),
     majorSubjectCode,
     majorSubjectName,
+    assignedMajors,
     subjectType: input.subjectType ? normUpper(input.subjectType) : existing?.subjectType,
     targetSubjectId: norm(input.targetSubjectId ?? existing?.targetSubjectId ?? ''),
     targetSubjectCode: normUpper(input.targetSubjectCode ?? existing?.targetSubjectCode ?? ''),
@@ -1294,15 +1783,16 @@ export async function createOrUpdateCiaFormServer(
     updatedAt: now,
   };
 
-  await setDoc(doc(db, 'ciaForms', id), form, { merge: true });
+  const cleanForm = sanitizeFirestoreData(form);
+  await setDoc(doc(db, 'ciaForms', id), cleanForm, { merge: true });
   await writeNepActivityLog(
     existing ? 'CIA_FORM_UPDATED' : 'CIA_FORM_CREATED',
     'CiaForm',
     id,
-    `${existing ? 'Updated' : 'Created'} separate CIA Form "${form.title}" (FM: ${maxMarks}, Incharge: ${inchargeName})`,
+    `${existing ? 'Updated' : 'Created'} separate CIA Form "${cleanForm.title}" (FM: ${maxMarks}, Incharge: ${inchargeName})`,
     performedBy
   );
-  return form;
+  return cleanForm;
 }
 
 export async function getCiaPortalPayloadByTokenServer(token: string) {
@@ -1327,6 +1817,9 @@ export async function getCiaPortalPayloadByTokenServer(token: string) {
     throw new Error('This CIA Marks link has expired.');
   }
 
+  const majorCodes = getAssignedMajorCodes(form);
+  const majorCodeSet = new Set(majorCodes);
+
   await assertInchargeScopePermission(
     form.inchargeId,
     {
@@ -1334,6 +1827,7 @@ export async function getCiaPortalPayloadByTokenServer(token: string) {
       semester: form.semester,
       departmentId: form.departmentId,
       majorSubjectCode: form.majorSubjectCode,
+      majorSubjectCodes: majorCodes,
     },
     'ciaMarks'
   );
@@ -1342,7 +1836,7 @@ export async function getCiaPortalPayloadByTokenServer(token: string) {
     listNepStudentEnrollmentsServer({
       session: form.session,
       semester: form.semester,
-      majorSubjectCode: form.majorSubjectCode,
+      majorSubjectCodes: majorCodes,
     }),
     listNepEligibilityRulesServer(),
     getDocs(query(collection(db, 'ciaMarks'), where('ciaFormId', '==', form.id))),
@@ -1353,7 +1847,7 @@ export async function getCiaPortalPayloadByTokenServer(token: string) {
       r.isActive !== false &&
       norm(r.session) === norm(form.session) &&
       normUpper(r.semester) === normUpper(form.semester) &&
-      normUpper(r.majorSubjectCode) === normUpper(form.majorSubjectCode)
+      majorCodeSet.has(normUpper(r.majorSubjectCode))
   );
 
   const marks = existingMarksSnap.docs.map((d) => ({
@@ -1397,11 +1891,14 @@ export async function getCiaFormDetailsForAdminServer(formId: string) {
   if (!fSnap.exists()) throw new Error('CIA Form not found.');
   const form = { id: fSnap.id, ...(fSnap.data() as Omit<CiaForm, 'id'>) };
 
+  const majorCodes = getAssignedMajorCodes(form);
+  const majorCodeSet = new Set(majorCodes);
+
   const [students, rules, marksSnap] = await Promise.all([
     listNepStudentEnrollmentsServer({
       session: form.session,
       semester: form.semester,
-      majorSubjectCode: form.majorSubjectCode,
+      majorSubjectCodes: majorCodes,
     }),
     listNepEligibilityRulesServer(),
     getDocs(query(collection(db, 'ciaMarks'), where('ciaFormId', '==', form.id))),
@@ -1412,7 +1909,7 @@ export async function getCiaFormDetailsForAdminServer(formId: string) {
       r.isActive !== false &&
       norm(r.session) === norm(form.session) &&
       normUpper(r.semester) === normUpper(form.semester) &&
-      normUpper(r.majorSubjectCode) === normUpper(form.majorSubjectCode)
+      majorCodeSet.has(normUpper(r.majorSubjectCode))
   );
 
   const marks = marksSnap.docs.map((d) => ({
@@ -1485,10 +1982,11 @@ export async function saveCiaMarksServer(params: {
     throw new Error('Unauthorized: Valid CIA token or Administrator session required.');
   }
 
+  const formMajorCodes = getAssignedMajorCodes(form);
   const scopedStudents = await listNepStudentEnrollmentsServer({
     session: form.session,
     semester: form.semester,
-    majorSubjectCode: form.majorSubjectCode,
+    majorSubjectCodes: formMajorCodes,
   });
 
   const byId = new Map<string, NepStudentEnrollment>();
@@ -1517,7 +2015,7 @@ export async function saveCiaMarksServer(params: {
 
     if (!student) {
       rejectedReasons.push(
-        `Roll ${cleanRoll || '?'}: Candidate does not belong to Major ${form.majorSubjectCode} (${form.session}, ${form.semester}).`
+        `Roll ${cleanRoll || '?'}: Candidate does not belong to allotted Major(s) ${formMajorCodes.join(', ')} (${form.session}, ${form.semester}).`
       );
       continue;
     }
@@ -1615,7 +2113,7 @@ export async function saveCiaMarksServer(params: {
         updatedAt: now,
         updatedBy: actor,
       };
-      batch.set(doc(db, 'ciaMarks', docId), rec, { merge: true });
+      batch.set(doc(db, 'ciaMarks', docId), sanitizeFirestoreData(rec), { merge: true });
     }
 
     await batch.commit();
@@ -1650,7 +2148,7 @@ export async function saveCiaMarksServer(params: {
     formUpdates.submittedBy = actor;
   }
 
-  await updateDoc(doc(db, 'ciaForms', form.id), formUpdates);
+  await updateDoc(doc(db, 'ciaForms', form.id), sanitizeFirestoreData(formUpdates));
   await writeNepActivityLog(
     params.finalSubmit ? 'CIA_MARKS_FINAL_SUBMITTED' : 'CIA_MARKS_SAVED',
     'CiaMark',
@@ -1692,7 +2190,7 @@ export async function unlockCiaFormServer(
     updatedAt: now,
   };
 
-  await updateDoc(ref, updates);
+  await updateDoc(ref, sanitizeFirestoreData(updates));
   await writeNepActivityLog(
     'CIA_FORM_UNLOCKED_BY_ADMIN',
     'CiaForm',
