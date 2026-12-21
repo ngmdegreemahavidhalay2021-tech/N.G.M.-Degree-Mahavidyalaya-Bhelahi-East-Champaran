@@ -2513,11 +2513,7 @@ export async function deletePracticalSubject(id: string): Promise<void> {
   }
 }
 
-export function matchPracticalSubject(rawName: string, availableSubjects: PracticalSubject[]): PracticalSubject | null {
-  if (!rawName) return null;
-  const normalized = rawName.trim().toUpperCase();
-  return availableSubjects.find((s) => s.name.trim().toUpperCase() === normalized) || null;
-}
+export { matchPracticalSubject } from '../lib/practicalSubjectMatcher';
 
 // ==================== ACADEMIC PAPERS (MJC, MIC, MDC) ====================
 
@@ -2704,41 +2700,65 @@ export async function getPaperStudents(paperId?: string): Promise<PaperStudent[]
 }
 
 export async function batchImportPaperStudents(
-  studentsList: Array<Omit<PaperStudent, 'id' | 'createdAt'>>
+  studentsList: Array<Omit<PaperStudent, 'id' | 'createdAt'>>,
+  onProgress?: (done: number, total: number) => void
 ): Promise<{ added: number; updated: number; groupedBySubject: Record<string, number> }> {
   try {
-    const batch = writeBatch(db);
-    let count = 0;
-    const groupedBySubject: Record<string, number> = {};
-
-    for (const data of studentsList) {
-      const cleanRoll = data.rollNumber.trim().toUpperCase();
-      const cleanSubject = data.subject.trim().toUpperCase();
-      const id = generatePermanentPaperStudentId(
-        data.session,
-        data.semester,
-        data.subjectType,
-        data.paperName,
-        cleanRoll
-      );
-
-      const record: PaperStudent = {
-        ...data,
-        id,
-        rollNumber: cleanRoll,
-        studentName: data.studentName.trim(),
-        subject: cleanSubject,
-        fatherName: data.fatherName?.trim() || '',
-        status: 'active',
-        createdAt: new Date().toISOString(),
-      };
-
-      batch.set(doc(db, 'paperStudents', id), record, { merge: true });
-      count++;
-      groupedBySubject[cleanSubject] = (groupedBySubject[cleanSubject] || 0) + 1;
+    if (!Array.isArray(studentsList) || studentsList.length === 0) {
+      return { added: 0, updated: 0, groupedBySubject: {} };
     }
 
-    await batch.commit();
+    const CHUNK_SIZE = 350;
+    let count = 0;
+    const groupedBySubject: Record<string, number> = {};
+    const nowIso = new Date().toISOString();
+
+    for (let i = 0; i < studentsList.length; i += CHUNK_SIZE) {
+      const chunk = studentsList.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+
+      for (const data of chunk) {
+        const cleanRoll = String(data.rollNumber || '').trim().toUpperCase();
+        const cleanName = String(data.studentName || '').trim();
+        const cleanSubject = String(data.subject || '').trim().toUpperCase();
+        if (!cleanRoll || !cleanName || !cleanSubject) continue;
+
+        const id = generatePermanentPaperStudentId(
+          data.session,
+          data.semester,
+          data.subjectType,
+          data.paperName,
+          cleanRoll
+        );
+
+        const record: PaperStudent = {
+          id,
+          paperId: String(data.paperId || ''),
+          session: String(data.session || ''),
+          semester: String(data.semester || ''),
+          subjectType: String(data.subjectType || 'MJC'),
+          paperName: String(data.paperName || ''),
+          rollNumber: cleanRoll,
+          studentName: cleanName,
+          subject: cleanSubject,
+          fatherName: String(data.fatherName || '').trim(),
+          section: String(data.section || 'A').trim() || 'A',
+          serialNo: data.serialNo !== undefined && data.serialNo !== null ? data.serialNo : count + 1,
+          status: 'active',
+          createdAt: nowIso,
+        };
+
+        batch.set(doc(db, 'paperStudents', id), record, { merge: true });
+        count++;
+        groupedBySubject[cleanSubject] = (groupedBySubject[cleanSubject] || 0) + 1;
+      }
+
+      await batch.commit();
+      if (onProgress) {
+        onProgress(Math.min(i + chunk.length, studentsList.length), studentsList.length);
+      }
+    }
+
     invalidateCrossModuleCaches();
     await logActivity(
       'PAPER_STUDENTS_IMPORTED',

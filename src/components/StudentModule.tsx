@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Users,
   Plus,
@@ -65,7 +65,6 @@ import {
   regenerateAssignmentToken,
   reopenExaminerAssignment,
   generatePermanentPaperStudentId,
-  matchPracticalSubject,
 } from '../services/collegeService';
 import {
   getMasterSubjects,
@@ -73,6 +72,13 @@ import {
   syncNepStudentEnrollmentsBatch,
 } from '../services/nepService';
 import type { MasterSubject, NepStudentEnrollment } from '../types';
+import {
+  parsePracticalStudentExcel,
+  revalidatePracticalUploadRows,
+  summarizePracticalUpload,
+  type ParsedPracticalUploadRow,
+  type DetectedPracticalSheetInfo,
+} from '../lib/practicalStudentExcel';
 import { AddAcademicSemesterModal } from './SemesterModule';
 
 interface StudentModuleProps {
@@ -81,20 +87,7 @@ interface StudentModuleProps {
   onRefresh: () => void;
 }
 
-interface ParsedUploadRow {
-  id: string;
-  serialNo: number | string;
-  studentName: string;
-  rollNumber: string;
-  rawSubject: string;
-  normalizedSubject: string;
-  fatherName: string;
-  section: string;
-  hasError: boolean;
-  errorMessage?: string;
-  isDuplicate?: boolean;
-  isUnknownSubject?: boolean;
-}
+type ParsedUploadRow = ParsedPracticalUploadRow;
 
 export const StudentModule: React.FC<StudentModuleProps> = ({
   students,
@@ -162,8 +155,26 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
   const [parsedRows, setParsedRows] = useState<ParsedUploadRow[]>([]);
   const [uploadFileName, setUploadFileName] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadWarnings, setUploadWarnings] = useState<string[]>([]);
+  const [uploadSheetsInfo, setUploadSheetsInfo] = useState<DetectedPracticalSheetInfo[]>([]);
+  const [uploadSkippedSheets, setUploadSkippedSheets] = useState<string[]>([]);
+  const [fallbackSubjectName, setFallbackSubjectName] = useState<string>('');
+  const [showErrorsOnly, setShowErrorsOnly] = useState(false);
+  const [parsingUpload, setParsingUpload] = useState(false);
   const [savingUpload, setSavingUpload] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<{
+    type: 'success' | 'warning' | 'error';
+    message: string;
+    details?: Array<{ label: string; count: number }>;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const uploadSummary = useMemo(() => summarizePracticalUpload(parsedRows), [parsedRows]);
+  const visibleUploadRows = useMemo(
+    () => (showErrorsOnly ? parsedRows.filter((r) => r.hasError) : parsedRows),
+    [parsedRows, showErrorsOnly]
+  );
 
   // Assignment Modal State
   const [assignmentModalPaper, setAssignmentModalPaper] = useState<AcademicPaper | null>(null);
@@ -645,188 +656,159 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
     XLSX.writeFile(wb, `Student_Upload_Template_${selectedSubjectType}_${paperName}.xlsx`);
   };
 
+  const getExistingPaperRollsSet = (paperId: string) =>
+    new Set((paperStudentsMap[paperId] || []).map((s) => s.rollNumber.trim().toUpperCase()));
+
   const handleOpenUploadModal = (paper: AcademicPaper) => {
     setActiveUploadPaper(paper);
     setParsedRows([]);
     setUploadFileName(null);
     setUploadError(null);
+    setUploadWarnings([]);
+    setUploadSheetsInfo([]);
+    setUploadSkippedSheets([]);
+    setFallbackSubjectName('');
+    setShowErrorsOnly(false);
+    setUploadProgress(null);
   };
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset input immediately so re-selecting the same file always triggers onChange
+    e.target.value = '';
     if (!file || !activeUploadPaper) return;
 
     setUploadFileName(file.name);
     setUploadError(null);
+    setUploadWarnings([]);
+    setUploadSheetsInfo([]);
+    setUploadSkippedSheets([]);
+    setShowErrorsOnly(false);
+    setParsingUpload(true);
 
-    const reader = new FileReader();
-    reader.onload = (evt) => {
-      try {
-        const bstr = evt.target?.result;
-        const wb = XLSX.read(bstr, { type: 'binary' });
-        const sheetName = wb.SheetNames[0];
-        const ws = wb.Sheets[sheetName];
-        const rawJson: any[] = XLSX.utils.sheet_to_json(ws, { header: 1 });
+    try {
+      const result = await parsePracticalStudentExcel(file, practicalSubjects, {
+        existingPaperRolls: getExistingPaperRollsSet(activeUploadPaper.id),
+        fallbackSubjectName,
+      });
 
-        if (!rawJson || rawJson.length === 0) {
-          setUploadError('The selected spreadsheet file is empty.');
-          return;
-        }
+      setUploadSheetsInfo(result.sheetsProcessed);
+      setUploadSkippedSheets(result.skippedSheets);
+      setUploadWarnings(result.warnings);
 
-        // Find header row containing 'roll' or 'name' or 'student'
-        let headerRowIndex = 0;
-        for (let i = 0; i < Math.min(10, rawJson.length); i++) {
-          const rowStr = (rawJson[i] || []).join(' ').toLowerCase();
-          if (rowStr.includes('roll') || rowStr.includes('student') || rowStr.includes('subject')) {
-            headerRowIndex = i;
-            break;
-          }
-        }
-
-        const headers = (rawJson[headerRowIndex] || []).map((h: any) =>
-          String(h || '').trim().toLowerCase()
-        );
-
-        const snIdx = headers.findIndex((h: string) => h === 'sn.' || h === 'sn' || h.includes('serial') || h.includes('s.no'));
-        const nameIdx = headers.findIndex((h: string) => h.includes('name') && !h.includes('father'));
-        const rollIdx = headers.findIndex((h: string) => h.includes('roll'));
-        const subjIdx = headers.findIndex((h: string) => h.includes('subject'));
-        const fatherIdx = headers.findIndex((h: string) => h.includes('father'));
-        const secIdx = headers.findIndex((h: string) => h.includes('sec'));
-
-        if (rollIdx === -1 || nameIdx === -1 || subjIdx === -1) {
-          setUploadError(
-            'Missing required columns! Excel file must contain: "NAME OF STUDENT", "ROLL NO.", and "SUBJECT". Download template for exact format.'
-          );
-          return;
-        }
-
-        const parsed: ParsedUploadRow[] = [];
-        const seenInFile = new Set<string>();
-        const existingPaperRolls = new Set(
-          (paperStudentsMap[activeUploadPaper.id] || []).map((s) => s.rollNumber.toUpperCase())
-        );
-
-        for (let i = headerRowIndex + 1; i < rawJson.length; i++) {
-          const row = rawJson[i];
-          if (!row || row.length === 0) continue;
-
-          const rawRoll = String(row[rollIdx] || '').trim();
-          const rawName = String(row[nameIdx] || '').trim();
-          const rawSubj = String(row[subjIdx] || '').trim();
-          const rawFather = fatherIdx !== -1 ? String(row[fatherIdx] || '').trim() : '';
-          const rawSec = secIdx !== -1 ? String(row[secIdx] || '').trim() : 'A';
-          const rawSn = snIdx !== -1 ? row[snIdx] : i - headerRowIndex;
-
-          if (!rawRoll && !rawName && !rawSubj) continue; // blank line
-
-          const upperRoll = rawRoll.toUpperCase();
-          const matchedSubj = matchPracticalSubject(rawSubj, practicalSubjects);
-
-          let hasError = false;
-          let errorMessage = '';
-          let isDuplicate = false;
-          let isUnknownSubject = false;
-
-          if (!rawRoll) {
-            hasError = true;
-            errorMessage = 'Missing roll number';
-          } else if (!rawName) {
-            hasError = true;
-            errorMessage = 'Missing student name';
-          } else if (!rawSubj) {
-            hasError = true;
-            errorMessage = 'Missing practical subject';
-          } else if (!matchedSubj) {
-            hasError = true;
-            isUnknownSubject = true;
-            errorMessage = `Unknown subject: "${rawSubj}". Must be one of the Global Practical Subjects.`;
-          } else if (seenInFile.has(upperRoll)) {
-            hasError = true;
-            isDuplicate = true;
-            errorMessage = 'Duplicate roll number in this file';
-          } else if (existingPaperRolls.has(upperRoll)) {
-            isDuplicate = true;
-            errorMessage = 'Already enrolled in this paper (will update record)';
-          }
-
-          seenInFile.add(upperRoll);
-
-          parsed.push({
-            id: `row_${i}_${Date.now()}`,
-            serialNo: rawSn || i - headerRowIndex,
-            studentName: rawName,
-            rollNumber: rawRoll,
-            rawSubject: rawSubj,
-            normalizedSubject: matchedSubj ? matchedSubj.name : rawSubj.trim().toUpperCase(),
-            fatherName: rawFather,
-            section: rawSec || 'A',
-            hasError,
-            errorMessage: errorMessage || undefined,
-            isDuplicate,
-            isUnknownSubject,
-          });
-        }
-
-        if (parsed.length === 0) {
-          setUploadError('No valid student rows found in file.');
-          return;
-        }
-
-        setParsedRows(parsed);
-      } catch (err: any) {
-        setUploadError(`Failed to parse file: ${err.message}`);
+      if (result.error) {
+        setParsedRows([]);
+        setUploadError(result.error);
+        return;
       }
-    };
 
-    reader.readAsBinaryString(file);
-    if (fileInputRef.current) fileInputRef.current.value = '';
+      setParsedRows(result.rows);
+      // Auto-toggle error filter only if there are manageable errors and lots of rows? No, keep all visible by default.
+    } catch (err: any) {
+      setParsedRows([]);
+      setUploadError(`Failed to analyze file: ${err?.message || 'Unexpected parsing error.'}`);
+    } finally {
+      setParsingUpload(false);
+    }
   };
 
-  const handleUpdateParsedRow = (id: string, field: keyof ParsedUploadRow, val: string) => {
+  const handleUpdateParsedRow = (
+    id: string,
+    field: 'rollNumber' | 'studentName' | 'normalizedSubject' | 'fatherName' | 'section',
+    val: string
+  ) => {
+    if (!activeUploadPaper) return;
+    const existingRolls = getExistingPaperRollsSet(activeUploadPaper.id);
+    setParsedRows((prev) => {
+      const updated = prev.map((r) => {
+        if (r.id !== id) return r;
+        if (field === 'normalizedSubject') {
+          return {
+            ...r,
+            normalizedSubject: val,
+            subjectSource: 'manual' as const,
+          };
+        }
+        return { ...r, [field]: val };
+      });
+      return revalidatePracticalUploadRows(updated, practicalSubjects, existingRolls);
+    });
+  };
+
+  const handleRemoveParsedRow = (id: string) => {
+    if (!activeUploadPaper) return;
+    const existingRolls = getExistingPaperRollsSet(activeUploadPaper.id);
     setParsedRows((prev) =>
-      prev.map((r) => {
-        if (r.id === id) {
-          const updated = { ...r, [field]: val };
-          if (field === 'normalizedSubject') {
-            const matched = matchPracticalSubject(val, practicalSubjects);
-            if (!matched) {
-              updated.hasError = true;
-              updated.isUnknownSubject = true;
-              updated.errorMessage = `Unknown subject: "${val}".`;
-            } else {
-              updated.normalizedSubject = matched.name;
-              updated.isUnknownSubject = false;
-              updated.hasError = false;
-              updated.errorMessage = undefined;
-            }
-          }
-          return updated;
+      revalidatePracticalUploadRows(
+        prev.filter((r) => r.id !== id),
+        practicalSubjects,
+        existingRolls
+      )
+    );
+  };
+
+  const handleBulkMapSubject = (rawSubject: string, targetSubjectName: string) => {
+    if (!activeUploadPaper || !targetSubjectName) return;
+    const targetKey = rawSubject.trim().toLowerCase();
+    const existingRolls = getExistingPaperRollsSet(activeUploadPaper.id);
+
+    setParsedRows((prev) => {
+      const updated = prev.map((r) => {
+        const rowKey = (r.rawSubject || '(Blank Subject)').trim().toLowerCase();
+        if (r.isUnknownSubject && rowKey === targetKey) {
+          return {
+            ...r,
+            normalizedSubject: targetSubjectName,
+            subjectSource: 'manual' as const,
+          };
         }
         return r;
-      })
-    );
+      });
+      return revalidatePracticalUploadRows(updated, practicalSubjects, existingRolls);
+    });
+  };
+
+  const handleApplyFallbackSubject = (targetSubjectName: string) => {
+    setFallbackSubjectName(targetSubjectName);
+    if (!activeUploadPaper || !targetSubjectName || parsedRows.length === 0) return;
+    const existingRolls = getExistingPaperRollsSet(activeUploadPaper.id);
+
+    setParsedRows((prev) => {
+      const updated = prev.map((r) => {
+        if (!r.rawSubject.trim() || r.subjectSource === 'fallback') {
+          return {
+            ...r,
+            rawSubject: r.rawSubject.trim() || targetSubjectName,
+            normalizedSubject: targetSubjectName,
+            subjectSource: 'fallback' as const,
+          };
+        }
+        return r;
+      });
+      return revalidatePracticalUploadRows(updated, practicalSubjects, existingRolls);
+    });
   };
 
   const handleConfirmUpload = async () => {
     if (!activeUploadPaper || parsedRows.length === 0) return;
 
-    const errorRows = parsedRows.filter((r) => r.hasError);
-    if (errorRows.length > 0) {
-      const ok = window.confirm(
-        `There are ${errorRows.length} rows with errors (missing details or unknown subjects). Would you like to proceed and import only the valid rows?`
-      );
-      if (!ok) return;
-    }
+    const validRows = parsedRows.filter(
+      (r) => !r.hasError && r.rollNumber.trim() && r.studentName.trim() && r.normalizedSubject.trim()
+    );
+    const skippedErrorCount = parsedRows.length - validRows.length;
 
-    const validRows = parsedRows.filter((r) => !r.hasError && r.rollNumber.trim() && r.studentName.trim());
     if (validRows.length === 0) {
-      alert('No valid rows available to import.');
+      setUploadError(
+        'No valid rows available to import yet. Please fix missing details or map unmatched subjects above.'
+      );
       return;
     }
 
     try {
       setSavingUpload(true);
+      setUploadError(null);
+      setUploadProgress({ done: 0, total: validRows.length });
+
       const studentsToImport: Array<Omit<PaperStudent, 'id' | 'createdAt'>> = validRows.map((r) => ({
         paperId: activeUploadPaper.id,
         session: selectedSession,
@@ -842,21 +824,31 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
         status: 'active',
       }));
 
-      const res = await batchImportPaperStudents(studentsToImport);
+      const res = await batchImportPaperStudents(studentsToImport, (done, total) => {
+        setUploadProgress({ done, total });
+      });
 
-      alert(
-        `Successfully imported ${res.added} students into ${activeUploadPaper.paperName}!\nGrouped across subjects:\n` +
-          Object.entries(res.groupedBySubject)
-            .map(([s, c]) => `• ${s}: ${c} candidates`)
-            .join('\n')
-      );
+      const details = Object.entries(res.groupedBySubject)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([label, count]) => ({ label, count }));
+
+      setUploadNotice({
+        type: skippedErrorCount > 0 ? 'warning' : 'success',
+        message:
+          skippedErrorCount > 0
+            ? `Imported ${res.added} valid student(s) into ${activeUploadPaper.paperName} (${skippedErrorCount} invalid/duplicate row(s) skipped).`
+            : `Successfully imported ${res.added} student(s) into ${activeUploadPaper.paperName}!`,
+        details,
+      });
 
       setActiveUploadPaper(null);
       setParsedRows([]);
+      setUploadProgress(null);
       await loadPapersForSelection();
       onRefresh();
     } catch (err: any) {
-      alert(`Import failed: ${err.message}`);
+      setUploadError(`Import failed: ${err?.message || 'Could not save student records.'}`);
+      setUploadProgress(null);
     } finally {
       setSavingUpload(false);
     }
@@ -979,6 +971,48 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
 
   return (
     <div className="space-y-6">
+      {uploadNotice && (
+        <div
+          className={`rounded-2xl border p-4 flex items-start justify-between gap-4 shadow-lg ${
+            uploadNotice.type === 'success'
+              ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+              : uploadNotice.type === 'warning'
+              ? 'bg-amber-950/50 border-amber-500/40 text-amber-200'
+              : 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+          }`}
+        >
+          <div className="space-y-2">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              {uploadNotice.type === 'success' ? (
+                <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              )}
+              <span>{uploadNotice.message}</span>
+            </div>
+            {uploadNotice.details && uploadNotice.details.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pl-6">
+                {uploadNotice.details.map((d) => (
+                  <span
+                    key={d.label}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900/70 border border-slate-700/70 text-[11px] font-mono text-slate-200"
+                  >
+                    <span className="text-emerald-300">{d.label}:</span> {d.count}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setUploadNotice(null)}
+            className="p-1 text-slate-400 hover:text-slate-100 rounded-lg hover:bg-slate-800/60"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Top Academic Selection Header */}
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-4">
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800 pb-4">
@@ -1708,117 +1742,284 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
         </div>
       )}
 
-      {/* MODAL 4: SEPARATE EXCEL UPLOAD & PREVIEW FOR SPECIFIC PAPER */}
+      {/* MODAL 4: SMART UNIVERSAL EXCEL / CSV UPLOAD FOR SPECIFIC PAPER */}
       {activeUploadPaper && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
-          <div className="relative w-full max-w-4xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 sm:p-8 my-6 max-h-[92vh] flex flex-col justify-between">
-            <div>
-              <div className="flex items-start justify-between gap-4 border-b border-slate-800 pb-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-blue-600 text-white">
-                      {activeUploadPaper.subjectType}
-                    </span>
-                    <h3 className="text-lg font-bold text-slate-100">
-                      Excel / CSV Upload for Paper: {activeUploadPaper.paperName}
-                    </h3>
+          <div className="relative w-full max-w-5xl bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 sm:p-7 my-6 max-h-[94vh] flex flex-col">
+            {/* Header */}
+            <div className="flex items-start justify-between gap-4 border-b border-slate-800 pb-3 shrink-0">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-blue-600 text-white">
+                    {activeUploadPaper.subjectType}
+                  </span>
+                  <h3 className="text-lg font-bold text-slate-100">
+                    Smart Excel / CSV Upload — {activeUploadPaper.paperName}
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-400 mt-1">
+                  {selectedSession} • {selectedSemester}. Auto-detects any sheet format: banner rows, multi-sheet tabs, alternate column names, abbreviations (e.g. HOME SC, GEOG, BOT-MJC, PHYS), and large lists.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveUploadPaper(null)}
+                disabled={savingUpload}
+                className="p-1.5 text-slate-400 hover:text-slate-200 rounded-lg hover:bg-slate-800 disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="overflow-y-auto pr-1 space-y-4 mt-4 flex-1">
+              {/* Top Controls: Fallback Subject + File Picker */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-stretch">
+                <div className="md:col-span-2 border-2 border-dashed border-slate-700 hover:border-blue-500/60 rounded-xl p-4 text-center bg-slate-950/60 transition-colors flex flex-col items-center justify-center">
+                  <div className="flex items-center gap-3 flex-wrap justify-center">
+                    <FileSpreadsheet className="w-7 h-7 text-blue-400 shrink-0" />
+                    <label className="cursor-pointer px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-600/25 transition-all">
+                      <span>{parsingUpload ? 'Analyzing File...' : 'Choose File (.xlsx, .xls, .csv)'}</span>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".xlsx,.xls,.csv"
+                        onChange={handleFileUpload}
+                        disabled={parsingUpload || savingUpload}
+                        className="hidden"
+                      />
+                    </label>
+                    {uploadFileName && (
+                      <span className="text-xs text-emerald-400 font-mono truncate max-w-[220px]" title={uploadFileName}>
+                        {uploadFileName}
+                      </span>
+                    )}
                   </div>
-                  <p className="text-xs text-slate-400 mt-1">
-                    {selectedSession} • {selectedSemester}. Required columns:{' '}
-                    <code className="text-blue-300">SN.</code>,{' '}
-                    <code className="text-blue-300">NAME OF STUDENT</code>,{' '}
-                    <code className="text-blue-300">ROLL NO.</code>,{' '}
-                    <code className="text-blue-300">SUBJECT</code>.
+                  <p className="text-[11px] text-slate-400 mt-2">
+                    Supports single or multi-tab Excel workbooks. Subjects are automatically matched and grouped.
                   </p>
                 </div>
 
-                <button
-                  onClick={() => setActiveUploadPaper(null)}
-                  className="p-1.5 text-slate-400 hover:text-slate-200 rounded-lg hover:bg-slate-800"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              {/* Upload Drop Zone */}
-              <div className="mt-4 border-2 border-dashed border-slate-700 hover:border-blue-500/60 rounded-xl p-6 text-center bg-slate-950/60 transition-colors">
-                <FileSpreadsheet className="w-10 h-10 text-blue-400 mx-auto mb-2" />
-                <h4 className="text-sm font-semibold text-slate-200">
-                  Select Excel or CSV File for {activeUploadPaper.paperName}
-                </h4>
-                <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-                  One file may contain multiple practical subjects. System will automatically group candidates subject-wise.
-                </p>
-
-                <div className="mt-4 flex items-center justify-center gap-3">
-                  <label className="cursor-pointer px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-600/25 transition-all">
-                    <span>Choose File (.xlsx, .xls, .csv)</span>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".xlsx,.xls,.csv"
-                      onChange={handleFileUpload}
-                      className="hidden"
-                    />
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-3.5 flex flex-col justify-center">
+                  <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider mb-1">
+                    Default Subject (Optional)
                   </label>
-                  {uploadFileName && (
-                    <span className="text-xs text-emerald-400 font-mono">
-                      Selected: {uploadFileName}
-                    </span>
-                  )}
+                  <select
+                    value={fallbackSubjectName}
+                    onChange={(e) => handleApplyFallbackSubject(e.target.value)}
+                    className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-100 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="">Auto-detect from file / sheet tab</option>
+                    {practicalSubjects.map((s) => (
+                      <option key={s.id} value={s.name}>
+                        {s.name} {s.code ? `(${s.code})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[10px] text-slate-500 mt-1.5 leading-relaxed">
+                    Use only if your Excel sheet has no Subject column and the tab name isn&apos;t a subject.
+                  </p>
                 </div>
               </div>
 
+              {/* Error Banner */}
               {uploadError && (
-                <div className="mt-4 p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{uploadError}</span>
+                </div>
+              )}
+
+              {/* Warnings */}
+              {uploadWarnings.length > 0 && (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs space-y-1">
+                  {uploadWarnings.map((w, idx) => (
+                    <div key={idx} className="flex items-start gap-2">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-400" />
+                      <span>{w}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Detected Sheets & Columns Summary */}
+              {uploadSheetsInfo.length > 0 && (
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <span className="text-[11px] font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-blue-400" />
+                      Detected Sheets & Columns ({uploadSheetsInfo.length})
+                    </span>
+                    {uploadSkippedSheets.length > 0 && (
+                      <span className="text-[10px] text-slate-500">
+                        Skipped: {uploadSkippedSheets.join(', ')}
+                      </span>
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
+                    {uploadSheetsInfo.map((info) => (
+                      <div
+                        key={info.sheetName}
+                        className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300 bg-slate-900/70 px-2.5 py-1.5 rounded-lg border border-slate-800/80"
+                      >
+                        <span className="font-mono font-bold text-blue-300">{info.sheetName}</span>
+                        <span className="text-slate-400">{info.rowsFound} rows</span>
+                        <span className="text-slate-500">
+                          {info.headerRowNumber > 0 ? `Header Row #${info.headerRowNumber}` : 'Headerless (Auto-inferred)'}
+                        </span>
+                        {info.detectedColumns.roll && (
+                          <span className="text-emerald-300/90">Roll: {info.detectedColumns.roll}</span>
+                        )}
+                        {info.detectedColumns.name && (
+                          <span className="text-emerald-300/90">Name: {info.detectedColumns.name}</span>
+                        )}
+                        <span className="text-amber-300/90">
+                          Subject:{' '}
+                          {info.subjectSource === 'column'
+                            ? info.detectedColumns.subject || 'Auto column'
+                            : info.subjectSource === 'sheet'
+                            ? 'From sheet tab name'
+                            : info.subjectSource === 'fallback'
+                            ? 'Default selected'
+                            : 'Missing'}
+                        </span>
+                        {info.usedContentInference && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 text-[10px] font-semibold">
+                            Smart Column Match
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Grouped Subject Breakdown */}
+              {uploadSummary.subjectCounts.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mr-1">
+                    Grouped Subjects:
+                  </span>
+                  {uploadSummary.subjectCounts.map((item) => (
+                    <span
+                      key={item.subject}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-mono text-emerald-200"
+                    >
+                      <span className="font-semibold">{item.subject}</span>
+                      <span className="text-emerald-400 font-bold">{item.count}</span>
+                    </span>
+                  ))}
+                  {uploadSummary.existingUpdateCount > 0 && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300">
+                      {uploadSummary.existingUpdateCount} existing record(s) will update
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {/* One-Click Bulk Mapper for Unmatched Subjects */}
+              {uploadSummary.unmatchedSubjects.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-rose-950/30 border border-rose-500/40 space-y-2.5">
+                  <div className="flex items-center gap-2 text-xs font-bold text-rose-200">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                    <span>
+                      Quick Map Unmatched Subjects (1 click fixes all matching rows)
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {uploadSummary.unmatchedSubjects.map((u) => (
+                      <div
+                        key={u.rawSubject}
+                        className="flex items-center gap-2 bg-slate-900/90 border border-slate-800 rounded-lg px-2.5 py-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-mono text-rose-300 truncate" title={u.rawSubject}>
+                            {u.rawSubject}
+                          </div>
+                          <div className="text-[10px] text-slate-500">{u.count} row(s)</div>
+                        </div>
+                        <select
+                          defaultValue=""
+                          onChange={(e) => {
+                            if (e.target.value) handleBulkMapSubject(u.rawSubject, e.target.value);
+                          }}
+                          className="px-2 py-1.5 bg-slate-950 border border-slate-700 rounded text-[11px] text-slate-100 focus:outline-none focus:border-blue-500"
+                        >
+                          <option value="">Map to...</option>
+                          {practicalSubjects.map((s) => (
+                            <option key={s.id} value={s.name}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
               {/* Preview Table */}
               {parsedRows.length > 0 && (
-                <div className="mt-4 space-y-3">
-                  <div className="flex items-center justify-between">
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
                     <div className="flex items-center gap-2">
                       <CheckCircle className="w-4 h-4 text-emerald-400" />
                       <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
-                        Preview & Validation ({parsedRows.length} Rows)
+                        Preview & Validation ({uploadSummary.totalRows} Rows)
                       </h4>
                     </div>
-                    <span className="text-[11px] text-slate-400">
-                      {parsedRows.filter((r) => !r.hasError).length} valid,{' '}
-                      {parsedRows.filter((r) => r.hasError).length} invalid
-                    </span>
+                    <div className="flex items-center gap-3 text-[11px]">
+                      <span className="text-emerald-400 font-semibold">
+                        {uploadSummary.validCount} valid
+                      </span>
+                      {uploadSummary.errorCount > 0 && (
+                        <span className="text-rose-400 font-semibold">
+                          {uploadSummary.errorCount} invalid
+                        </span>
+                      )}
+                      {uploadSummary.errorCount > 0 && (
+                        <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={showErrorsOnly}
+                            onChange={(e) => setShowErrorsOnly(e.target.checked)}
+                            className="rounded border-slate-600 bg-slate-900 text-rose-500 focus:ring-rose-500"
+                          />
+                          <span>Show Errors Only</span>
+                        </label>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="max-h-60 overflow-y-auto border border-slate-800 rounded-xl">
+                  <div className="max-h-72 overflow-y-auto border border-slate-800 rounded-xl">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-950 sticky top-0 border-b border-slate-800 text-slate-400 uppercase text-[10px]">
+                      <thead className="bg-slate-950 sticky top-0 border-b border-slate-800 text-slate-400 uppercase text-[10px] z-10">
                         <tr>
-                          <th className="py-2.5 px-3 w-12 text-center">SN.</th>
-                          <th className="py-2.5 px-3 w-28">Roll No. *</th>
-                          <th className="py-2.5 px-3">Student Name *</th>
-                          <th className="py-2.5 px-3 w-36">Practical Subject *</th>
-                          <th className="py-2.5 px-3 w-28">Validation Status</th>
+                          <th className="py-2.5 px-2.5 w-12 text-center">SN.</th>
+                          <th className="py-2.5 px-2.5 w-32">Roll No. *</th>
+                          <th className="py-2.5 px-2.5">Student Name *</th>
+                          <th className="py-2.5 px-2.5 w-40">Practical Subject *</th>
+                          <th className="py-2.5 px-2.5 w-44">Status</th>
+                          <th className="py-2.5 px-2 w-10 text-center"></th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800 font-sans">
-                        {parsedRows.map((row) => (
+                        {visibleUploadRows.map((row) => (
                           <tr
                             key={row.id}
                             className={`hover:bg-slate-800/40 ${
                               row.hasError
                                 ? 'bg-rose-950/20'
-                                : row.isDuplicate
+                                : row.isExistingUpdate
                                 ? 'bg-amber-950/20'
                                 : ''
                             }`}
                           >
-                            <td className="py-2 px-3 text-center font-mono text-slate-500">
+                            <td className="py-1.5 px-2.5 text-center font-mono text-slate-500">
                               {row.serialNo}
                             </td>
-                            <td className="py-1 px-3">
+                            <td className="py-1.5 px-2.5">
                               <input
                                 type="text"
                                 value={row.rollNumber}
@@ -1826,7 +2027,7 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
                                 className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs font-mono text-slate-100"
                               />
                             </td>
-                            <td className="py-1 px-3">
+                            <td className="py-1.5 px-2.5">
                               <input
                                 type="text"
                                 value={row.studentName}
@@ -1834,16 +2035,20 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
                                 className="w-full px-2 py-1 bg-slate-900 border border-slate-700 rounded text-xs text-slate-100"
                               />
                             </td>
-                            <td className="py-1 px-3">
+                            <td className="py-1.5 px-2.5">
                               <select
                                 value={row.normalizedSubject}
                                 onChange={(e) => handleUpdateParsedRow(row.id, 'normalizedSubject', e.target.value)}
                                 className={`w-full px-2 py-1 bg-slate-900 border rounded text-xs font-mono ${
-                                  row.isUnknownSubject ? 'border-rose-500 text-rose-300' : 'border-slate-700 text-amber-300'
+                                  row.isUnknownSubject
+                                    ? 'border-rose-500 text-rose-300'
+                                    : 'border-slate-700 text-amber-300'
                                 }`}
                               >
                                 {row.isUnknownSubject && (
-                                  <option value={row.rawSubject}>Unknown: {row.rawSubject}</option>
+                                  <option value={row.normalizedSubject || row.rawSubject}>
+                                    Unmatched: {row.rawSubject || '(Blank)'}
+                                  </option>
                                 )}
                                 {practicalSubjects.map((s) => (
                                   <option key={s.id} value={s.name}>
@@ -1852,18 +2057,35 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
                                 ))}
                               </select>
                             </td>
-                            <td className="py-1 px-3">
+                            <td className="py-1.5 px-2.5">
                               {row.hasError ? (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">
-                                  <AlertTriangle className="w-3 h-3" />
-                                  {row.errorMessage || 'Invalid'}
+                                  <AlertTriangle className="w-3 h-3 shrink-0" />
+                                  <span className="truncate max-w-[140px]" title={row.errorMessage}>
+                                    {row.errorMessage || 'Invalid'}
+                                  </span>
+                                </span>
+                              ) : row.isExistingUpdate ? (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                  <CheckCircle className="w-3 h-3 shrink-0" />
+                                  Will Update
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                                  <CheckCircle className="w-3 h-3" />
+                                  <CheckCircle className="w-3 h-3 shrink-0" />
                                   Valid
                                 </span>
                               )}
+                            </td>
+                            <td className="py-1.5 px-2 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveParsedRow(row.id)}
+                                title="Remove row"
+                                className="p-1 text-slate-500 hover:text-rose-400 rounded hover:bg-slate-800"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             </td>
                           </tr>
                         ))}
@@ -1875,25 +2097,32 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
             </div>
 
             {/* Modal Actions */}
-            <div className="flex items-center justify-between pt-4 mt-4 border-t border-slate-800">
-              <span className="text-xs text-slate-500">
-                Data will be securely grouped and saved to the student directory.
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 mt-4 border-t border-slate-800 shrink-0">
+              <span className="text-xs text-slate-400">
+                {uploadSummary.errorCount > 0 && uploadSummary.validCount > 0
+                  ? `${uploadSummary.errorCount} invalid/duplicate row(s) will be skipped automatically.`
+                  : 'Large lists are saved safely in batches grouped by practical subject.'}
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 justify-end">
                 <button
                   type="button"
                   onClick={() => setActiveUploadPaper(null)}
-                  className="px-4 py-2 text-xs text-slate-400 hover:text-slate-200"
+                  disabled={savingUpload}
+                  className="px-4 py-2 text-xs text-slate-400 hover:text-slate-200 disabled:opacity-40"
                 >
                   Cancel
                 </button>
                 <button
                   type="button"
                   onClick={handleConfirmUpload}
-                  disabled={savingUpload || parsedRows.length === 0}
+                  disabled={savingUpload || parsingUpload || uploadSummary.validCount === 0}
                   className="px-5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/25 disabled:opacity-50 transition-all"
                 >
-                  {savingUpload ? 'Saving...' : 'Confirm & Import to ' + activeUploadPaper.paperName}
+                  {savingUpload
+                    ? uploadProgress
+                      ? `Saving ${uploadProgress.done} / ${uploadProgress.total}...`
+                      : 'Saving...'
+                    : `Import ${uploadSummary.validCount} Valid Student${uploadSummary.validCount === 1 ? '' : 's'}`}
                 </button>
               </div>
             </div>
