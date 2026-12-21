@@ -16,6 +16,7 @@ import {
   ClipboardList,
   CheckSquare,
   UserPlus,
+  Link2,
   X,
 } from 'lucide-react';
 
@@ -93,7 +94,6 @@ const COLLAPSIBLE_GROUPS: MenuGroup[] = [
         key: 'builder',
         label: 'Practical Forms',
         icon: FileEdit,
-        matchKeys: ['builder', 'links'],
       },
       { key: 'marks', label: 'Practical Marks', icon: Award },
     ],
@@ -151,6 +151,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const overviewActive = activeModule === 'overview';
+  const linksActive = activeModule === 'links';
   const reportsDataActive = activeModule === 'reports-data';
   const settingsActive = SETTINGS_MODULE_KEYS.includes(activeModule);
 
@@ -281,6 +282,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           {/* 2. Academic Management & 3. Examination Management */}
           {COLLAPSIBLE_GROUPS.map(renderGroup)}
+
+          {/* 3.5. Links Hub (Practical Marks, Subject Update, CIA Marks) */}
+          <button
+            type="button"
+            onClick={() => handleSelect('links')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors text-left cursor-pointer ${
+              linksActive
+                ? 'bg-blue-600 text-white shadow-md shadow-blue-600/25'
+                : 'text-slate-200 hover:text-white hover:bg-slate-800/60'
+            }`}
+          >
+            <Link2
+              className={`w-4 h-4 shrink-0 ${
+                linksActive ? 'text-white' : 'text-cyan-400'
+              }`}
+            />
+            <span className="truncate">Links</span>
+          </button>
 
           {/* 4. Reports & Data (Icon + Name only) */}
           <button

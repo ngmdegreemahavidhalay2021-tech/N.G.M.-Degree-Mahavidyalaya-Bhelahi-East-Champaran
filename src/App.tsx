@@ -817,10 +817,7 @@ export default function App() {
                 </div>
 
                 <div
-                  onClick={() => {
-                    setFormBuilderTab('links');
-                    setActiveModule('builder');
-                  }}
+                  onClick={() => setActiveModule('links')}
                   className="p-5 bg-slate-900 border border-slate-800 hover:border-cyan-500/50 rounded-2xl shadow-md cursor-pointer transition-all space-y-2 group"
                 >
                   <div className="p-2.5 rounded-xl bg-cyan-500/10 text-cyan-400 w-fit">
@@ -950,13 +947,24 @@ export default function App() {
             />
           )}
 
-          {/* MODULE 7: FORM LINK MANAGEMENT */}
+          {/* MODULE 7: UNIFIED LINKS GENERATOR & SHARE HUB */}
           {activeModule === 'links' && (
             <LinkManagementModule
               forms={forms}
               departments={departments}
               onRefresh={loadCollegeDatabase}
-              onOpenPublicPreview={(token) => setPublicFormToken(token)}
+              onOpenPublicPreview={(token) => {
+                setPublicPortalMode('practical');
+                setPublicFormToken(token);
+              }}
+              onOpenSubjectUpdatePreview={(token) => {
+                setPublicPortalMode('subject-update');
+                setPublicFormToken(token);
+              }}
+              onOpenCiaPreview={(token) => {
+                setPublicPortalMode('cia');
+                setPublicFormToken(token);
+              }}
             />
           )}
 
