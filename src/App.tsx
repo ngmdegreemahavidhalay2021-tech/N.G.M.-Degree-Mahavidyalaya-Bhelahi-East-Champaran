@@ -952,6 +952,7 @@ export default function App() {
             <LinkManagementModule
               forms={forms}
               departments={departments}
+              subjects={subjects}
               onRefresh={loadCollegeDatabase}
               onOpenPublicPreview={(token) => {
                 setPublicPortalMode('practical');

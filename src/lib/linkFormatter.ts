@@ -11,6 +11,7 @@ export interface UnifiedLinkItem {
   semester: string;
   departmentId: string;
   departmentName: string;
+  resolvedDepartmentIds?: string[];
   inchargeName?: string;
   subjectsSummary?: string;
   studentCount?: number;

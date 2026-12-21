@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Link2,
   Copy,
@@ -18,6 +18,7 @@ import {
 import type {
   PracticalForm,
   Department,
+  Subject,
   AcademicSession,
   AcademicSemester,
   NepSubjectUpdateForm,
@@ -29,6 +30,7 @@ import {
   regenerateFormToken,
   getAcademicSessions,
   getAcademicSemesters,
+  getSubjects,
   getExaminerAssignments,
   getLockedSubjectsSummary,
 } from '../services/collegeService';
@@ -48,6 +50,7 @@ import {
 interface LinkManagementModuleProps {
   forms: PracticalForm[];
   departments: Department[];
+  subjects?: Subject[];
   onRefresh: () => void;
   onOpenPublicPreview: (token: string) => void;
   onOpenSubjectUpdatePreview?: (token: string) => void;
@@ -98,11 +101,13 @@ function getCompactSubjectSummary(
 export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
   forms,
   departments,
+  subjects: subjectsProp,
   onRefresh,
   onOpenPublicPreview,
   onOpenSubjectUpdatePreview,
   onOpenCiaPreview,
 }) => {
+  const generatedCardRef = useRef<HTMLDivElement | null>(null);
   // Primary selectors
   const [linkType, setLinkType] = useState<UnifiedLinkType>('practical');
   const [selectedSession, setSelectedSession] = useState<string>('ALL');
@@ -131,11 +136,17 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
   // Remote loaded data
   const [sessions, setSessions] = useState<AcademicSession[]>([]);
   const [semesters, setSemesters] = useState<AcademicSemester[]>([]);
+  const [loadedSubjects, setLoadedSubjects] = useState<Subject[]>([]);
   const [examinerAssignments, setExaminerAssignments] = useState<ExaminerAssignment[]>([]);
   const [subjectUpdateForms, setSubjectUpdateForms] = useState<NepSubjectUpdateForm[]>([]);
   const [ciaForms, setCiaForms] = useState<CiaForm[]>([]);
   const [loadingData, setLoadingData] = useState(false);
   const [loadNotices, setLoadNotices] = useState<string[]>([]);
+
+  const effectiveSubjects = useMemo(
+    () => (subjectsProp && subjectsProp.length > 0 ? subjectsProp : loadedSubjects),
+    [subjectsProp, loadedSubjects]
+  );
 
   // Selection & generated message state
   const [excludedIds, setExcludedIds] = useState<Set<string>>(() => new Set());
@@ -170,9 +181,10 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
     setLoadNotices([]);
     const notices: string[] = [];
 
-    const [sessRes, semRes, asgnRes, suRes, ciaRes] = await Promise.allSettled([
+    const [sessRes, semRes, subjRes, asgnRes, suRes, ciaRes] = await Promise.allSettled([
       getAcademicSessions(),
       getAcademicSemesters(),
+      getSubjects(),
       getExaminerAssignments(),
       getSubjectUpdateForms(),
       getCiaForms(),
@@ -180,6 +192,7 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
 
     if (sessRes.status === 'fulfilled') setSessions(sessRes.value);
     if (semRes.status === 'fulfilled') setSemesters(semRes.value);
+    if (subjRes.status === 'fulfilled') setLoadedSubjects(subjRes.value);
     if (asgnRes.status === 'fulfilled') setExaminerAssignments(asgnRes.value);
 
     if (suRes.status === 'fulfilled') {
@@ -205,6 +218,28 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
   // Normalize all link items across all 3 types
   const allItems = useMemo<UnifiedLinkItem[]>(() => {
     const deptNameById = new Map(departments.map((d) => [d.id, d.name]));
+    const subjDeptById = new Map<string, string>();
+    const subjDeptByName = new Map<string, string>();
+    const subjDeptByCode = new Map<string, string>();
+
+    for (const s of effectiveSubjects) {
+      if (!s.departmentId) continue;
+      subjDeptById.set(s.id, s.departmentId);
+      if (s.name) subjDeptByName.set(s.name.trim().toUpperCase(), s.departmentId);
+      if (s.code) subjDeptByCode.set(s.code.trim().toUpperCase(), s.departmentId);
+    }
+
+    const resolveSubjectDept = (subjId?: string, subjName?: string, subjCode?: string) => {
+      if (subjId && subjDeptById.has(subjId)) return subjDeptById.get(subjId)!;
+      if (subjName && subjDeptByName.has(subjName.trim().toUpperCase())) {
+        return subjDeptByName.get(subjName.trim().toUpperCase())!;
+      }
+      if (subjCode && subjDeptByCode.has(subjCode.trim().toUpperCase())) {
+        return subjDeptByCode.get(subjCode.trim().toUpperCase())!;
+      }
+      return undefined;
+    };
+
     const list: UnifiedLinkItem[] = [];
 
     // 1. Practical Marks Forms
@@ -213,12 +248,37 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
       const paperLabel = f.paperName
         ? formatPaperCodeLabel(f.paperName)
         : formatPaperCodeLabel(f.subjectCode, f.subjectName);
-      const deptName = f.departmentName || deptNameById.get(f.departmentId) || 'General';
-      const activeSubjects = (f.subjectAssignments || [])
-        .filter((sa) => sa.status !== 'archived')
-        .map((sa) => sa.subjectName);
+
+      const activeAssignments = (f.subjectAssignments || []).filter(
+        (sa) => sa.status !== 'archived'
+      );
+      const activeSubjects = activeAssignments.map((sa) => sa.subjectName);
       const subjSummary =
         activeSubjects.length > 0 ? activeSubjects.join(', ') : f.subjectName || '';
+
+      // Resolve TRUE departments from the assigned subjects (fixes forms whose top-level deptId defaulted to another dept)
+      const trueDeptIds = new Set<string>();
+      for (const sa of activeAssignments) {
+        const dId = resolveSubjectDept(sa.subjectId, sa.subjectName, sa.subjectCode);
+        if (dId) trueDeptIds.add(dId);
+      }
+      if (trueDeptIds.size === 0) {
+        const primaryDept = resolveSubjectDept(f.subjectId, f.subjectName, f.subjectCode);
+        if (primaryDept) trueDeptIds.add(primaryDept);
+      }
+      if (trueDeptIds.size === 0 && f.departmentId) {
+        trueDeptIds.add(f.departmentId);
+      }
+
+      const resolvedDeptIds = Array.from(trueDeptIds);
+      const primaryDeptId = resolvedDeptIds[0] || f.departmentId || '';
+      const resolvedDeptNames = resolvedDeptIds
+        .map((id) => deptNameById.get(id))
+        .filter((n): n is string => Boolean(n));
+      const deptName =
+        resolvedDeptNames.length > 0
+          ? resolvedDeptNames.join(' / ')
+          : f.departmentName || deptNameById.get(primaryDeptId) || 'General';
 
       list.push({
         id: `pf_${f.id}`,
@@ -229,8 +289,9 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
         title: f.title,
         session: (f.session || f.examYear || '').trim(),
         semester: (f.semester || '').trim(),
-        departmentId: f.departmentId || '',
+        departmentId: primaryDeptId,
         departmentName: deptName,
+        resolvedDepartmentIds: resolvedDeptIds,
         inchargeName: f.inchargeName,
         subjectsSummary: subjSummary,
         studentCount: f.studentCount,
@@ -244,8 +305,10 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
     // 1b. Paper-wise Examiner Assignments (if created from StudentModule)
     for (const a of examinerAssignments) {
       if (!a.token) continue;
-      const deptId = a.parentGroupId || '';
-      const deptName = a.parentGroupName || deptNameById.get(deptId) || a.subjectName || 'General';
+      const resolvedFromSubj = resolveSubjectDept(undefined, a.subjectName);
+      const deptId = resolvedFromSubj || a.parentGroupId || '';
+      const deptName =
+        deptNameById.get(deptId) || a.parentGroupName || a.subjectName || 'General';
       const label = a.paperName
         ? `${formatPaperCodeLabel(a.paperName)} (${a.subjectName})`
         : formatPaperCodeLabel(a.subjectName);
@@ -260,6 +323,7 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
         semester: (a.semester || '').trim(),
         departmentId: deptId,
         departmentName: deptName,
+        resolvedDepartmentIds: deptId ? [deptId] : [],
         inchargeName: a.inchargeName,
         subjectsSummary: a.subjectName,
         studentCount: a.totalStudents,
@@ -273,6 +337,11 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
     // 2. Subject Update Forms
     for (const f of subjectUpdateForms) {
       if (!f.accessToken) continue;
+      const deptIdSet = new Set<string>();
+      if (f.departmentId) deptIdSet.add(f.departmentId);
+      (f.assignedMajors || []).forEach((m) => {
+        if (m.departmentId) deptIdSet.add(m.departmentId);
+      });
       const deptName = f.departmentName || deptNameById.get(f.departmentId) || 'General';
       const label =
         f.assignedMajors && f.assignedMajors.length > 1
@@ -288,6 +357,7 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
         semester: (f.semester || '').trim(),
         departmentId: f.departmentId || '',
         departmentName: deptName,
+        resolvedDepartmentIds: Array.from(deptIdSet),
         inchargeName: f.inchargeName,
         subjectsSummary: getCompactSubjectSummary(f),
         studentCount: f.totalStudents,
@@ -302,6 +372,11 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
     // 3. CIA Marks Forms
     for (const f of ciaForms) {
       if (!f.accessToken) continue;
+      const deptIdSet = new Set<string>();
+      if (f.departmentId) deptIdSet.add(f.departmentId);
+      (f.assignedMajors || []).forEach((m) => {
+        if (m.departmentId) deptIdSet.add(m.departmentId);
+      });
       const deptName = f.departmentName || deptNameById.get(f.departmentId) || 'General';
       const label = f.targetSubjectName
         ? formatPaperCodeLabel(f.targetSubjectCode || f.targetSubjectName)
@@ -318,6 +393,7 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
         semester: (f.semester || '').trim(),
         departmentId: f.departmentId || '',
         departmentName: deptName,
+        resolvedDepartmentIds: Array.from(deptIdSet),
         inchargeName: f.inchargeName,
         subjectsSummary: f.targetSubjectName || getCompactSubjectSummary(f),
         studentCount: f.totalStudents,
@@ -330,7 +406,7 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
     }
 
     return list;
-  }, [forms, departments, examinerAssignments, subjectUpdateForms, ciaForms]);
+  }, [forms, departments, effectiveSubjects, examinerAssignments, subjectUpdateForms, ciaForms]);
 
   // Dynamic Session & Semester option lists
   const sessionOptions = useMemo(() => {
@@ -394,8 +470,14 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
         ) {
           return false;
         }
-        if (selectedDepartmentId !== 'ALL' && item.departmentId !== selectedDepartmentId) {
-          return false;
+        if (selectedDepartmentId !== 'ALL') {
+          const deptIds =
+            item.resolvedDepartmentIds && item.resolvedDepartmentIds.length > 0
+              ? item.resolvedDepartmentIds
+              : [item.departmentId];
+          if (!deptIds.includes(selectedDepartmentId)) {
+            return false;
+          }
         }
         return true;
       })
@@ -495,6 +577,9 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
     setMessageDirty(false);
     setExcludedIds(new Set());
     setHasGenerated(true);
+    setTimeout(() => {
+      generatedCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, 60);
     onRefresh();
     await fetchAllLinkSources();
   };
@@ -988,6 +1073,7 @@ export const LinkManagementModule: React.FC<LinkManagementModuleProps> = ({
       {/* Step 3: Generated Ready-to-Share List Card */}
       {(hasGenerated || selectedItems.length > 0) && (
         <div
+          ref={generatedCardRef}
           className={`bg-slate-900 border rounded-2xl shadow-xl p-5 space-y-4 transition-all ${
             hasGenerated ? 'border-cyan-500/60 ring-1 ring-cyan-500/20' : 'border-slate-800'
           }`}
