@@ -91,6 +91,11 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
   // Batch multi-subject selection & saved config cache
   const [batchSelectedSubjects, setBatchSelectedSubjects] = useState<string[]>([]);
   const [savedConfigsMap, setSavedConfigsMap] = useState<Record<string, MemoSheetConfig | null>>({});
+  const [inheritedFromInfo, setInheritedFromInfo] = useState<{
+    session: string;
+    semester: string;
+    category: string;
+  } | null>(null);
 
   // UI feedback states
   const [savingConfig, setSavingConfig] = useState(false);
@@ -239,10 +244,11 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
           setProfessor2Name(savedCfg.professor2Name || '');
           setProfessor2College(savedCfg.professor2College || '');
           setColumnCount(savedCfg.columnCount === 4 ? 4 : 5);
+          setInheritedFromInfo(savedCfg.inheritedFrom || null);
           setSavedConfigsMap((prev) => ({ ...prev, [selectedSubject]: savedCfg }));
         } else {
-          // Clear professor fields when switching to a subject with no saved config
-          // so we never accidentally assume two subjects share the same professors
+          // Clear professor fields when switching to a subject with no saved config anywhere
+          setInheritedFromInfo(null);
           setProfessor1Name('');
           setProfessor1College('');
           setProfessor2Name('');
@@ -408,10 +414,11 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
         professor2College: professor2College.trim(),
         columnCount,
       });
+      setInheritedFromInfo(null);
       setSavedConfigsMap((prev) => ({ ...prev, [selectedSubject]: saved }));
       setStatusMessage({
         type: 'success',
-        text: `Saved examination & professor details for ${selectedSubject} (${selectedCategory}).`,
+        text: `Saved examination & professor details for ${selectedSubject} (${selectedCategory}) — ${selectedSession} / ${selectedSemester}.`,
       });
       return true;
     } catch (err: any) {
@@ -936,6 +943,15 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
                     />
                   </div>
                 </div>
+
+                {inheritedFromInfo && (
+                  <div className="px-3 py-2 rounded-xl bg-blue-500/10 border border-blue-500/30 text-[11px] text-blue-200 flex items-center gap-2">
+                    <UserCheck className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                    <span>
+                      Default professor names loaded from <strong>{inheritedFromInfo.session} • {inheritedFromInfo.semester} ({inheritedFromInfo.category})</strong>. Edit &amp; Save only if you want a different name for {selectedSession} / {selectedSemester}.
+                    </span>
+                  </div>
+                )}
 
                 {/* Professor 1 */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-slate-950/60 border border-slate-800 rounded-xl">

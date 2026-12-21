@@ -153,10 +153,10 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
   );
   const [practicalSubjectsList, setPracticalSubjectsList] = useState<PracticalSubject[]>([]);
 
-  // Step-by-Step Dependent Form Builder Selections
-  const [selectedSession, setSelectedSession] = useState<string>('2025-29');
-  const [selectedSemester, setSelectedSemester] = useState<string>('Semester 2');
-  const [selectedSubjectType, setSelectedSubjectType] = useState<SubjectType>('MJC');
+  // Step-by-Step Dependent Form Builder Selections (no hardcoded defaults — user chooses explicitly)
+  const [selectedSession, setSelectedSession] = useState<string>('');
+  const [selectedSemester, setSelectedSemester] = useState<string>('');
+  const [selectedSubjectType, setSelectedSubjectType] = useState<SubjectType | ''>('');
   const [availablePapers, setAvailablePapers] = useState<AcademicPaper[]>([]);
   const [selectedPaperId, setSelectedPaperId] = useState<string>('');
   const [loadingPapers, setLoadingPapers] = useState<boolean>(false);
@@ -167,7 +167,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
   >([]);
 
   // Selected Practical Subjects (Multi-select) and Department
-  const [selectedPracticalSubjects, setSelectedPracticalSubjects] = useState<string[]>(['GEOGRAPHY']);
+  const [selectedPracticalSubjects, setSelectedPracticalSubjects] = useState<string[]>([]);
   const [allottedStudentsBySubject, setAllottedStudentsBySubject] = useState<Record<string, PaperStudent[]>>({});
   const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>('');
   const [inchargeName, setInchargeName] = useState<string>('');
@@ -183,13 +183,13 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
 
   // Form Configuration Details
   const [title, setTitle] = useState('');
-  const [course, setCourse] = useState('B.A GEOGRAPHY');
+  const [course, setCourse] = useState('');
   const [section, setSection] = useState('Section A');
-  const [examName, setExamName] = useState('2025-29 2nd Semester Practical Examination');
-  const [examYear, setExamYear] = useState('2025-29');
-  const [maxMarks, setMaxMarks] = useState(50);
-  const [minPassingMarks, setMinPassingMarks] = useState(17);
-  const [examDate, setExamDate] = useState(new Date().toISOString().slice(0, 10));
+  const [examName, setExamName] = useState('');
+  const [examYear, setExamYear] = useState('');
+  const [maxMarks, setMaxMarks] = useState(69);
+  const [minPassingMarks, setMinPassingMarks] = useState(60);
+  const [examDate, setExamDate] = useState('');
   const [allowDecimals, setAllowDecimals] = useState(false);
   const [instructions, setInstructions] = useState(
     '1. Verify candidate identity and practical admit card.\n2. Record laboratory experiment score, notebook evaluation, and viva marks.\n3. Save marks before leaving the examination session.'
@@ -243,20 +243,6 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
         setSubjectTypes(subjTypes);
       }
       setPracticalSubjectsList(practicalSubjs || []);
-
-      if (sessions && sessions.length > 0) {
-        // Prefer 2025-29 if available
-        const found2025 = sessions.find((s) => s.sessionName === '2025-29');
-        setSelectedSession(found2025 ? found2025.sessionName : sessions[0].sessionName);
-      }
-
-      if (semesters && semesters.length > 0) {
-        // Prefer Semester 2 if available
-        const foundSem2 = semesters.find(
-          (s) => s.semesterName === 'Semester 2' || s.order === 2
-        );
-        setSelectedSemester(foundSem2 ? foundSem2.semesterName : semesters[0].semesterName);
-      }
     } catch (err) {
       console.warn('Could not load academic masters:', err);
     }
@@ -266,10 +252,21 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
   useEffect(() => {
     if (selectedSession && selectedSemester && selectedSubjectType) {
       loadPapersForSelection();
+    } else {
+      setAvailablePapers([]);
+      setSelectedPaperId('');
+      setPaperAllottedSubjects([]);
+      setAllottedStudents([]);
+      setAllottedStudentsBySubject({});
     }
   }, [selectedSession, selectedSemester, selectedSubjectType]);
 
   const loadPapersForSelection = async () => {
+    if (!selectedSession || !selectedSemester || !selectedSubjectType) {
+      setAvailablePapers([]);
+      setSelectedPaperId('');
+      return;
+    }
     try {
       setLoadingPapers(true);
       const papersList = await getAcademicPapersForBuilder(
@@ -281,8 +278,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
 
       if (papersList && papersList.length > 0) {
         const existing = papersList.find((p) => p.id === selectedPaperId);
-        const targetPaper = existing || papersList[0];
-        setSelectedPaperId(targetPaper.id);
+        setSelectedPaperId(existing ? existing.id : '');
       } else {
         setSelectedPaperId('');
         setPaperAllottedSubjects([]);
@@ -293,6 +289,64 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
       console.warn('Error loading papers for selection:', err);
     } finally {
       setLoadingPapers(false);
+    }
+  };
+
+  // Helper: find practical subject names belonging to a given department
+  const getDepartmentPracticalSubjectNames = (
+    deptId: string,
+    availablePool?: Array<{ subject: string; studentCount: number }>
+  ): string[] => {
+    if (!deptId) return [];
+    const deptSubjects = subjects.filter((s) => s.departmentId === deptId);
+    const deptNames = new Set(deptSubjects.map((s) => s.name.trim().toUpperCase()));
+    const deptCodes = new Set(
+      deptSubjects.map((s) => String(s.code || '').trim().toUpperCase()).filter(Boolean)
+    );
+    const pool =
+      availablePool && availablePool.length > 0
+        ? availablePool.map((p) => p.subject)
+        : paperAllottedSubjects.length > 0
+        ? paperAllottedSubjects.map((p) => p.subject)
+        : practicalSubjectsList.map((ps) => ps.name);
+
+    const matched: string[] = [];
+    for (const rawName of pool) {
+      const upper = rawName.trim().toUpperCase();
+      const matchingSubjDoc = subjects.find(
+        (s) =>
+          s.name.trim().toUpperCase() === upper ||
+          (s.code && s.code.trim().toUpperCase() === upper)
+      );
+      if (
+        deptNames.has(upper) ||
+        deptCodes.has(upper) ||
+        (matchingSubjDoc && matchingSubjDoc.departmentId === deptId)
+      ) {
+        matched.push(upper);
+      }
+    }
+    return Array.from(new Set(matched));
+  };
+
+  const handleDepartmentChange = (deptId: string) => {
+    setSelectedDepartmentId(deptId);
+    if (!deptId) {
+      if (!editingForm) {
+        setSelectedPracticalSubjects([]);
+      }
+      return;
+    }
+
+    const deptObj = departments.find((d) => d.id === deptId);
+    if (deptObj?.coordinator && !inchargeName.trim()) {
+      setInchargeName(deptObj.coordinator);
+    }
+
+    // Automatically check all practical subjects related to the chosen department
+    if (!editingForm) {
+      const related = getDepartmentPracticalSubjectNames(deptId);
+      setSelectedPracticalSubjects(related);
     }
   };
 
@@ -312,26 +366,20 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
       const distinct = await getPaperDistinctSubjects(paperId);
       setPaperAllottedSubjects(distinct || []);
 
-      if (distinct && distinct.length > 0) {
-        if (selectedPracticalSubjects.length === 0) {
-          const hasGeo = distinct.find((d) => d.subject.toUpperCase() === 'GEOGRAPHY');
-          const defaultSubj = hasGeo ? hasGeo.subject : distinct[0].subject;
-          setSelectedPracticalSubjects([defaultSubj]);
-        }
-      } else {
-        if (selectedPracticalSubjects.length === 0) {
-          setSelectedPracticalSubjects(['GEOGRAPHY']);
-        }
+      // If department was already chosen before paper, auto-check its matching subjects for this paper
+      if (!editingForm && selectedDepartmentId) {
+        const related = getDepartmentPracticalSubjectNames(selectedDepartmentId, distinct || []);
+        setSelectedPracticalSubjects(related);
       }
     } catch (err) {
       console.warn('Error loading distinct subjects for paper:', err);
     }
   };
 
-  // STEP 7 & 8 DEPENDENCY: When Practical Subjects change, resolve Department, Incharge, and fetch Allotted Students
+  // STEP 7 & 8 DEPENDENCY: When Practical Subjects change, suggest Title/Course & fetch Allotted Students
   useEffect(() => {
     if (selectedPracticalSubjects.length > 0) {
-      resolveDepartmentAndIncharge(selectedPracticalSubjects);
+      suggestMetadataFromSelection(selectedPracticalSubjects);
       fetchAllottedStudentsForCombination();
     } else {
       setAllottedStudents([]);
@@ -345,35 +393,10 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
     JSON.stringify(selectedPracticalSubjects),
   ]);
 
-  const resolveDepartmentAndIncharge = (subjectsList: string[]) => {
-    if (subjectsList.length === 0) return;
-    const primarySubj = subjectsList[0].trim().toUpperCase();
+  const suggestMetadataFromSelection = (subjectsList: string[]) => {
+    if (subjectsList.length === 0 || editingForm) return;
+    if (!selectedSession || !selectedSemester) return;
 
-    // 1. Find matching Department by name or code
-    const matchingDept = departments.find(
-      (d) =>
-        d.name.trim().toUpperCase() === primarySubj ||
-        (d.code && d.code.trim().toUpperCase() === primarySubj) ||
-        (primarySubj === 'GEOGRAPHY' && (d.code === 'GEO' || d.name.includes('GEO'))) ||
-        (primarySubj === 'BOTANY' && (d.code === 'BOT' || d.name.includes('BOT'))) ||
-        (primarySubj === 'ZOOLOGY' && (d.code === 'ZOO' || d.name.includes('ZOO'))) ||
-        (primarySubj === 'PSYCHOLOGY' && (d.code === 'PSY' || d.name.includes('PSY'))) ||
-        (primarySubj === 'HOME SCIENCE' && (d.code === 'H.SCI' || d.name.includes('HOME')))
-    );
-
-    if (matchingDept) {
-      setSelectedDepartmentId(matchingDept.id);
-      if (!inchargeName && matchingDept.coordinator) {
-        setInchargeName(matchingDept.coordinator);
-      }
-    } else if (!selectedDepartmentId && departments.length > 0) {
-      setSelectedDepartmentId(departments[0].id);
-      if (!inchargeName && departments[0].coordinator) {
-        setInchargeName(departments[0].coordinator);
-      }
-    }
-
-    // 2. Suggest Title & Course
     const paperObj = availablePapers.find((p) => p.id === selectedPaperId);
     const paperLabel = paperObj ? paperObj.paperName : 'Practical';
     const subjsDisplay = subjectsList.join(' / ');
@@ -400,7 +423,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
         const found = await getMatchingAllottedStudents({
           session: selectedSession,
           semester: selectedSemester,
-          subjectType: selectedSubjectType,
+          subjectType: selectedSubjectType || undefined,
           paperId: selectedPaperId || undefined,
           paperName: paperObj?.paperName,
           subject: subj,
@@ -426,12 +449,11 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
     const isSelected = selectedPracticalSubjects.some((s) => s.toUpperCase() === norm);
 
     if (isSelected) {
-      if (selectedPracticalSubjects.length === 1) {
-        alert('A Practical Form must have at least one practical subject assigned.');
-        return;
-      }
-
       if (editingForm) {
+        if (selectedPracticalSubjects.length === 1) {
+          setError('A Practical Form must have at least one practical subject assigned.');
+          return;
+        }
         const activeInForm = (editingForm.subjectAssignments || getFormActiveSubjects(editingForm)).some(
           (s) => s.subjectName.toUpperCase() === norm && s.status === 'active'
         );
@@ -450,22 +472,31 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
   };
 
   const handleOpenCreate = () => {
-    // Reset to defaults
-    setSelectedSession('2025-29');
-    setSelectedSemester('Semester 2');
-    setSelectedSubjectType('MJC');
-    setSelectedPracticalSubjects(['GEOGRAPHY']);
-    setInchargeName('Kunal Singh');
+    // Start completely blank with Choose placeholders — no hardcoded defaults
+    setSelectedSession('');
+    setSelectedSemester('');
+    setSelectedSubjectType('');
+    setAvailablePapers([]);
+    setSelectedPaperId('');
+    setPaperAllottedSubjects([]);
+    setAllottedStudents([]);
+    setAllottedStudentsBySubject({});
+    setSelectedDepartmentId('');
+    setSelectedPracticalSubjects([]);
+    setTitle('');
+    setCourse('');
+    setExamName('');
+    setExamYear('');
+    setInchargeName('');
     setExaminerName('');
-    setMaxMarks(50);
-    setMinPassingMarks(17);
-    setExamDate(new Date().toISOString().slice(0, 10));
+    setMaxMarks(69);
+    setMinPassingMarks(60);
+    setExamDate('');
     setAllowDecimals(false);
     setStatus('published');
     setError(null);
     setEditingForm(null);
     setShowCreateModal(true);
-    loadPapersForSelection();
   };
 
   const handleOpenEdit = (form: PracticalForm) => {
@@ -508,6 +539,26 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
     e.preventDefault();
     setError(null);
 
+    if (!selectedSession) {
+      setError('Please choose an Academic Session.');
+      return;
+    }
+
+    if (!selectedSemester) {
+      setError('Please choose a Semester.');
+      return;
+    }
+
+    if (!selectedSubjectType) {
+      setError('Please choose a Subject Type (e.g. MJC, MIC, MDC).');
+      return;
+    }
+
+    if (!selectedDepartmentId) {
+      setError('Please choose a Parent Department.');
+      return;
+    }
+
     if (!title.trim()) {
       setError('Examination title is required.');
       return;
@@ -530,8 +581,9 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
 
     const currentPaper = availablePapers.find((p) => p.id === selectedPaperId);
     const departmentObj = departments.find((d) => d.id === selectedDepartmentId);
+    const deptNameById = new Map(departments.map((d) => [d.id, d.name]));
 
-    // Build subject assignments array
+    // Build subject assignments array keeping each subject's TRUE department ID/name
     const subjectAssignments: PracticalFormSubjectAssignment[] = selectedPracticalSubjects.map((subj) => {
       const normSubj = subj.trim().toUpperCase();
       const matchingSubjDoc = subjects.find((s) => s.name.trim().toUpperCase() === normSubj);
@@ -539,13 +591,15 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
         paperAllottedSubjects.find((p) => p.subject.toUpperCase() === normSubj)?.studentCount ||
         allottedStudentsBySubject[normSubj]?.length ||
         0;
+      const trueDeptId = matchingSubjDoc?.departmentId || selectedDepartmentId;
+      const trueDeptName = deptNameById.get(trueDeptId) || departmentObj?.name || normSubj;
 
       return {
         subjectId: matchingSubjDoc?.id || `psubj_${normSubj.toLowerCase()}`,
         subjectName: normSubj,
         subjectCode: matchingSubjDoc?.code || normSubj.slice(0, 4).toUpperCase(),
-        departmentId: selectedDepartmentId,
-        departmentName: departmentObj ? departmentObj.name : normSubj,
+        departmentId: trueDeptId,
+        departmentName: trueDeptName,
         studentCount: count,
         status: 'active' as const,
         addedAt: new Date().toISOString(),
@@ -568,7 +622,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
           title: title.trim(),
           session: selectedSession,
           semester: selectedSemester,
-          subjectType: selectedSubjectType,
+          subjectType: selectedSubjectType as SubjectType,
           paperId: selectedPaperId || editingForm.paperId,
           paperName: currentPaper ? currentPaper.paperName : editingForm.paperName,
           departmentId: selectedDepartmentId,
@@ -577,7 +631,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
           subjectCode: subjectAssignments[0]?.subjectCode || editingForm.subjectCode,
           subjectName: selectedPracticalSubjects[0],
           subjectAssignments: combinedAssignments,
-          inchargeName: inchargeName || departmentObj?.coordinator || 'Kunal Singh',
+          inchargeName: inchargeName.trim() || departmentObj?.coordinator || '',
           examinerName: examinerName || '',
           course,
           section,
@@ -586,7 +640,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
           maxMarks: Number(maxMarks),
           minPassingMarks: Number(minPassingMarks),
           instructions,
-          examDate,
+          examDate: examDate || editingForm.examDate || '',
           allowDecimals,
           status,
         });
@@ -625,7 +679,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
             title: title.trim(),
             session: selectedSession,
             semester: selectedSemester,
-            subjectType: selectedSubjectType,
+            subjectType: selectedSubjectType as SubjectType,
             paperId: selectedPaperId,
             paperName: currentPaper ? currentPaper.paperName : 'Practical',
             departmentId: selectedDepartmentId,
@@ -634,7 +688,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
             subjectCode: subjectAssignments[0]?.subjectCode || selectedPracticalSubjects[0].slice(0, 4).toUpperCase(),
             subjectName: selectedPracticalSubjects[0],
             subjectAssignments,
-            inchargeName: inchargeName || departmentObj?.coordinator || 'Kunal Singh',
+            inchargeName: inchargeName.trim() || departmentObj?.coordinator || '',
             examinerName: examinerName || '',
             course,
             section,
@@ -643,7 +697,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
             maxMarks: Number(maxMarks),
             minPassingMarks: Number(minPassingMarks),
             instructions,
-            examDate,
+            examDate: '',
             allowDecimals,
             status,
             isActive: true,
@@ -1248,10 +1302,12 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                         Step 1: Academic Session *
                       </label>
                       <select
+                        required
                         value={selectedSession}
                         onChange={(e) => setSelectedSession(e.target.value)}
                         className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono"
                       >
+                        <option value="">-- Choose Session --</option>
                         {academicSessions.map((sess) => (
                           <option key={sess.id} value={sess.sessionName}>
                             {sess.sessionName}
@@ -1266,10 +1322,12 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                         Step 2: Semester *
                       </label>
                       <select
+                        required
                         value={selectedSemester}
                         onChange={(e) => setSelectedSemester(e.target.value)}
                         className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                       >
+                        <option value="">-- Choose Semester --</option>
                         {academicSemesters.map((sem) => (
                           <option key={sem.id} value={sem.semesterName}>
                             {sem.semesterName}
@@ -1284,10 +1342,12 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                         Step 3: Subject Type *
                       </label>
                       <select
+                        required
                         value={selectedSubjectType}
-                        onChange={(e) => setSelectedSubjectType(e.target.value as SubjectType)}
+                        onChange={(e) => setSelectedSubjectType(e.target.value as SubjectType | '')}
                         className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-bold text-cyan-400"
                       >
+                        <option value="">-- Choose Subject Type --</option>
                         {subjectTypes.map((t) => (
                           <option key={t.id} value={t.code}>
                             {t.code} ({t.name})
@@ -1310,14 +1370,19 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                       >
                         {loadingPapers ? (
                           <option value="">Loading papers...</option>
+                        ) : !selectedSession || !selectedSemester || !selectedSubjectType ? (
+                          <option value="">-- Choose Session, Semester &amp; Type first --</option>
                         ) : availablePapers.length === 0 ? (
                           <option value="">No paper configured for this combination</option>
                         ) : (
-                          availablePapers.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.paperName} {p.paperName === 'MJC-5' ? '(MJ5)' : ''}
-                            </option>
-                          ))
+                          <>
+                            <option value="">-- Choose Paper --</option>
+                            {availablePapers.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.paperName} {p.paperName === 'MJC-5' ? '(MJ5)' : ''}
+                              </option>
+                            ))}
+                          </>
                         )}
                       </select>
                     </div>
@@ -1328,14 +1393,12 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                         Step 5: Parent Department *
                       </label>
                       <select
+                        required
                         value={selectedDepartmentId}
-                        onChange={(e) => {
-                          setSelectedDepartmentId(e.target.value);
-                          const d = departments.find((dept) => dept.id === e.target.value);
-                          if (d?.coordinator) setInchargeName(d.coordinator);
-                        }}
+                        onChange={(e) => handleDepartmentChange(e.target.value)}
                         className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
                       >
+                        <option value="">-- Choose Department --</option>
                         {departments.map((dept) => (
                           <option key={dept.id} value={dept.id}>
                             {dept.name} ({dept.code})
@@ -1346,12 +1409,12 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
 
                     {/* STEP 6: Practical Subject(s) Multi-Select */}
                     <div className="sm:col-span-3 pt-2 border-t border-slate-800">
-                      <div className="flex items-center justify-between mb-2">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-2">
                         <label className="block text-xs font-semibold uppercase text-slate-300">
                           Step 6: Practical Subject(s) Allotted to this Incharge *
                         </label>
                         <span className="text-[11px] text-blue-400 font-medium">
-                          Select one or multiple practical subjects for this Incharge (e.g. GEOGRAPHY, BOTANY, ZOOLOGY)
+                          Department choose karte hi related subjects auto-check ho jayenge — extra subject manually add kar sakte hain
                         </span>
                       </div>
 
@@ -1683,7 +1746,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                   </div>
 
                   {/* Marks & Scoring Rules */}
-                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-3 bg-slate-950/60 rounded-xl border border-slate-800">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 bg-slate-950/60 rounded-xl border border-slate-800">
                     <div>
                       <label className="block text-xs font-semibold uppercase text-slate-300 mb-1">
                         Max Marks *
@@ -1727,19 +1790,6 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                         <option value="NO">No (Integers Only)</option>
                         <option value="YES">Yes (e.g. 42.5)</option>
                       </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold uppercase text-slate-300 mb-1">
-                        Exam Date
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        value={examDate}
-                        onChange={(e) => setExamDate(e.target.value)}
-                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-100 focus:outline-none focus:border-blue-500"
-                      />
                     </div>
                   </div>
 

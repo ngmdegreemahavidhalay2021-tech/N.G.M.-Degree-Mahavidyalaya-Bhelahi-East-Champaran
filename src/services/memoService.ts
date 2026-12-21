@@ -49,12 +49,46 @@ interface MemoSelectionDataset {
 const MEMO_CACHE_TTL_MS = 60000;
 const memoSelectionCache = new Map<string, MemoSelectionDataset>();
 const memoSelectionInFlight = new Map<string, Promise<MemoSelectionDataset>>();
+let allMemoConfigsCache: { list: MemoSheetConfig[]; timestamp: number } | null = null;
+let allMemoConfigsInFlight: Promise<MemoSheetConfig[]> | null = null;
 
 export function invalidateMemoCache(): void {
   memoSelectionCache.clear();
+  allMemoConfigsCache = null;
 }
 
 registerCacheInvalidator('memoSelection', invalidateMemoCache);
+
+async function getAllMemoSheetConfigsCached(forceRefresh = false): Promise<MemoSheetConfig[]> {
+  if (
+    !forceRefresh &&
+    allMemoConfigsCache &&
+    Date.now() - allMemoConfigsCache.timestamp < MEMO_CACHE_TTL_MS
+  ) {
+    return allMemoConfigsCache.list;
+  }
+  if (!forceRefresh && allMemoConfigsInFlight) {
+    return allMemoConfigsInFlight;
+  }
+
+  const run = async (): Promise<MemoSheetConfig[]> => {
+    const snap = await getDocs(collection(db, 'memoSheetConfigs'));
+    const list: MemoSheetConfig[] = [];
+    snap.forEach((d) => {
+      list.push({ id: d.id, ...d.data() } as MemoSheetConfig);
+    });
+    // Most recently updated first so latest saved professor names win as default
+    list.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    allMemoConfigsCache = { list, timestamp: Date.now() };
+    return list;
+  };
+
+  allMemoConfigsInFlight = run().finally(() => {
+    allMemoConfigsInFlight = null;
+  });
+
+  return allMemoConfigsInFlight;
+}
 
 async function getMemoSelectionDataset(
   session: string,
@@ -332,8 +366,10 @@ export async function fetchMemoRollNumbers(params: {
 }
 
 /**
- * Loads previously saved Memo Sheet examination & professor config for a subject
- * from the additive `memoSheetConfigs` collection.
+ * Loads Memo Sheet examination & professor config for a subject from `memoSheetConfigs`.
+ * If no override exists for this exact session/semester/category, carries forward the
+ * most recently saved professor names & college defaults for the same subject from
+ * previous sessions (preferring same category, then any category).
  */
 export async function getMemoSheetConfig(
   session: string,
@@ -344,8 +380,41 @@ export async function getMemoSheetConfig(
   try {
     const id = buildMemoConfigId(session, semester, category, subject);
     const snap = await getDoc(doc(db, 'memoSheetConfigs', id));
-    if (!snap.exists()) return null;
-    return { id: snap.id, ...snap.data() } as MemoSheetConfig;
+    if (snap.exists()) {
+      return { id: snap.id, ...snap.data() } as MemoSheetConfig;
+    }
+
+    // Fallback: reuse saved professor/centre names from previous sessions for this subject
+    const targetSubj = subject.trim().toUpperCase();
+    const targetCat = category.trim().toUpperCase();
+    if (!targetSubj) return null;
+
+    const allConfigs = await getAllMemoSheetConfigsCached();
+    const sameSubject = allConfigs.filter(
+      (c) =>
+        String(c.subject || '').trim().toUpperCase() === targetSubj &&
+        (String(c.professor1Name || '').trim() || String(c.professor2Name || '').trim())
+    );
+
+    if (sameSubject.length === 0) return null;
+
+    const bestMatch =
+      sameSubject.find((c) => String(c.category || '').trim().toUpperCase() === targetCat) ||
+      sameSubject[0];
+
+    return {
+      ...bestMatch,
+      id,
+      session,
+      semester,
+      category,
+      subject,
+      inheritedFrom: {
+        session: bestMatch.session,
+        semester: bestMatch.semester,
+        category: bestMatch.category,
+      },
+    };
   } catch (err) {
     console.warn('Could not fetch memo sheet config:', err);
     return null;
@@ -354,10 +423,10 @@ export async function getMemoSheetConfig(
 
 /**
  * Saves Memo Sheet examination & professor details to the additive `memoSheetConfigs` collection.
- * Does NOT touch any existing student, subject, form, or marks records.
+ * Always writes to this specific session/semester/category/subject so previous sessions stay untouched.
  */
 export async function saveMemoSheetConfig(
-  config: Omit<MemoSheetConfig, 'id' | 'updatedAt'>
+  config: Omit<MemoSheetConfig, 'id' | 'updatedAt' | 'inheritedFrom'>
 ): Promise<MemoSheetConfig> {
   const id = buildMemoConfigId(
     config.session,
@@ -365,13 +434,15 @@ export async function saveMemoSheetConfig(
     config.category,
     config.subject
   );
+  const { inheritedFrom: _ignored, ...cleanConfig } = config as MemoSheetConfig;
   const payload: MemoSheetConfig = {
-    ...config,
+    ...cleanConfig,
     id,
     updatedAt: new Date().toISOString(),
   };
 
   await setDoc(doc(db, 'memoSheetConfigs', id), payload, { merge: true });
+  allMemoConfigsCache = null;
   await logActivity(
     'MEMO_CONFIG_SAVED',
     `Saved Memo Sheet details for ${config.subject} (${config.category}) - ${config.session} / ${config.semester}`,

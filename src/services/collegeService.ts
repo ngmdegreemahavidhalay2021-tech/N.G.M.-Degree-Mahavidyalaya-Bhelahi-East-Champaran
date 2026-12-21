@@ -438,8 +438,8 @@ export async function createPracticalForm(
   const token = generateSecureToken();
   const now = new Date().toISOString();
 
-  const maxMarks = Number(data.maxMarks) || 50;
-  const minPassingMarks = data.minPassingMarks !== undefined ? Number(data.minPassingMarks) : Math.round(maxMarks * 0.33);
+  const maxMarks = Number(data.maxMarks) || 69;
+  const minPassingMarks = data.minPassingMarks !== undefined ? Number(data.minPassingMarks) : 60;
   const initialStudentCount = allottedStudents ? allottedStudents.length : (data.studentCount || 0);
 
   const form: PracticalForm = {

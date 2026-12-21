@@ -94,8 +94,8 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
   const [showAllDeptsInCreate, setShowAllDeptsInCreate] = useState(false);
   const [newMajorIds, setNewMajorIds] = useState<string[]>([]);
   const [newTargetSubjectCode, setNewTargetSubjectCode] = useState('');
-  const [newMaxMarks, setNewMaxMarks] = useState(30);
-  const [newMinPassing, setNewMinPassing] = useState(12);
+  const [newMaxMarks, setNewMaxMarks] = useState(29);
+  const [newMinPassing, setNewMinPassing] = useState(25);
   const [newAllowDecimals, setNewAllowDecimals] = useState(false);
   const [newInchargeId, setNewInchargeId] = useState('');
   const [newExpiresAt, setNewExpiresAt] = useState('');
@@ -129,17 +129,11 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
       const errors: string[] = [];
       if (sessRes.status === 'fulfilled') {
         setSessions(sessRes.value);
-        if (!newSession && sessRes.value.length > 0) {
-          setNewSession((sessRes.value.find((s) => s.isActive) || sessRes.value[0]).sessionName);
-        }
       } else {
         errors.push(sessRes.reason?.message || 'Failed to load sessions.');
       }
       if (semRes.status === 'fulfilled') {
         setSemesters(semRes.value);
-        if (!newSemester && semRes.value.length > 0) {
-          setNewSemester(semRes.value[0].semesterName);
-        }
       } else {
         errors.push(semRes.reason?.message || 'Failed to load semesters.');
       }
@@ -240,6 +234,14 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
 
   const handleCreateForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!newSession) {
+      setError('Please choose a Session for the CIA form.');
+      return;
+    }
+    if (!newSemester) {
+      setError('Please choose a Semester for the CIA form.');
+      return;
+    }
     const chosenMajors = majorSubjects.filter((m) => newMajorIds.includes(m.id));
     if (chosenMajors.length === 0) {
       setError('Select at least one Major Subject (MJC) for the CIA form.');
@@ -533,25 +535,16 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
         <button
           type="button"
           onClick={() => {
-            const defaultDept =
-              departments.find((d) => (mjcCountByDept.get(d.id) || 0) > 0) || departments[0];
-            if (defaultDept) {
-              setNewDepartmentId(defaultDept.id);
-              setShowAllDeptsInCreate(false);
-              const deptMajors = majorSubjects.filter((m) => m.departmentId === defaultDept.id);
-              setNewMajorIds(
-                deptMajors.length > 0
-                  ? deptMajors.map((m) => m.id)
-                  : majorSubjects[0]
-                    ? [majorSubjects[0].id]
-                    : []
-              );
-            } else {
-              setNewDepartmentId('');
-              setShowAllDeptsInCreate(true);
-              setNewMajorIds(majorSubjects[0] ? [majorSubjects[0].id] : []);
-            }
+            setNewTitle('');
+            setNewSession('');
+            setNewSemester('');
+            setNewDepartmentId('');
+            setShowAllDeptsInCreate(false);
+            setNewMajorIds([]);
+            setNewTargetSubjectCode('');
             setNewInchargeId('');
+            setNewExpiresAt('');
+            setError(null);
             setShowCreateModal(true);
           }}
           disabled={majorSubjects.length === 0}
@@ -1085,6 +1078,7 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
                     onChange={(e) => setNewSession(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
                   >
+                    <option value="">-- Choose Session --</option>
                     {sessions.map((s) => (
                       <option key={s.id} value={s.sessionName}>
                         {s.sessionName}
@@ -1102,6 +1096,7 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
                     onChange={(e) => setNewSemester(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
                   >
+                    <option value="">-- Choose Semester --</option>
                     {semesters.map((s) => (
                       <option key={s.id} value={s.semesterName}>
                         {s.semesterName}
@@ -1132,7 +1127,7 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
                   onChange={(e) => applyDepartmentSelection(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
                 >
-                  <option value="">All Departments (Mix across Departments)</option>
+                  <option value="">-- Choose Department --</option>
                   {departments.map((d) => {
                     const count = mjcCountByDept.get(d.id) || 0;
                     return (

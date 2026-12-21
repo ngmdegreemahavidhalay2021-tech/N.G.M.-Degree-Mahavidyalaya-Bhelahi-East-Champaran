@@ -183,8 +183,8 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
   const [assignmentIncharge, setAssignmentIncharge] = useState('');
   const [assignmentExaminer, setAssignmentExaminer] = useState('');
   const [assignmentParentDeptId, setAssignmentParentDeptId] = useState(departments[0]?.id || '');
-  const [assignmentMaxMarks, setAssignmentMaxMarks] = useState(50);
-  const [assignmentMinMarks, setAssignmentMinMarks] = useState(17);
+  const [assignmentMaxMarks, setAssignmentMaxMarks] = useState(69);
+  const [assignmentMinMarks, setAssignmentMinMarks] = useState(60);
   const [assignmentAllowDecimals, setAssignmentAllowDecimals] = useState(true);
   const [savingAssignment, setSavingAssignment] = useState(false);
   const [assignmentError, setAssignmentError] = useState<string | null>(null);
@@ -876,8 +876,8 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
       setAssignmentIncharge('Prof. Department Incharge');
       setAssignmentExaminer('External Examiner');
       setAssignmentParentDeptId(departments[0]?.id || '');
-      setAssignmentMaxMarks(50);
-      setAssignmentMinMarks(17);
+      setAssignmentMaxMarks(69);
+      setAssignmentMinMarks(60);
       setAssignmentAllowDecimals(true);
     }
   };

@@ -16,6 +16,12 @@ export interface MemoSheetConfig {
   columnCount: 4 | 5;
   updatedAt?: string;
   updatedBy?: string;
+  /** Transient UI metadata — not saved to Firestore */
+  inheritedFrom?: {
+    session: string;
+    semester: string;
+    category: SubjectType;
+  };
 }
 
 export interface MemoSheetData {

@@ -1690,8 +1690,8 @@ export async function createOrUpdateCiaFormServer(
   const majorSubjectName = primaryMajor?.majorSubjectName || majorSubjectCode;
   const majorCodes = assignedMajors.map((m) => m.majorSubjectCode);
   const inchargeName = norm(input.inchargeName) || 'Admin Managed';
-  const maxMarks = Number(input.maxMarks ?? 30);
-  const minPassingMarks = Number(input.minPassingMarks ?? Math.round(maxMarks * 0.4));
+  const maxMarks = Number(input.maxMarks ?? 29);
+  const minPassingMarks = Number(input.minPassingMarks ?? (maxMarks === 29 ? 25 : Math.round(maxMarks * 0.4)));
 
   if (!session || !semester || assignedMajors.length === 0) {
     throw new Error('Session, Semester, and at least one Major Subject are required.');
