@@ -6,6 +6,8 @@ export interface MemoSheetConfig {
   semester: string;
   category: SubjectType;
   subject: string;
+  /** Optional specific paper name (e.g. "MJC 5", "MJC 6", "MIC 4") */
+  paperName?: string;
   examYear: string;
   examDate: string;
   collegeCentre: string;
@@ -21,6 +23,7 @@ export interface MemoSheetConfig {
     session: string;
     semester: string;
     category: SubjectType;
+    paperName?: string;
   };
 }
 
@@ -29,6 +32,8 @@ export interface MemoSheetData {
   semester: string;
   category: SubjectType;
   subject: string;
+  /** Specific paper label (e.g. "MJC 5", "MJC 6", "MIC 4") shown in top heading */
+  paperName?: string;
   examYear: string;
   examDate: string;
   collegeCentre: string;
@@ -42,7 +47,13 @@ export interface MemoSheetData {
 }
 
 export interface MemoSubjectOption {
+  /** Unique item key, e.g. "BOTANY::MJC 5" */
+  key: string;
   subject: string;
+  /** Specific paper name from PracticalForm, e.g. "MJC 5", "MJC 6", "MIC 4" */
+  paperName: string;
   studentCount: number;
   papers: string[];
+  /** Matching practical form document IDs backing this memo */
+  formIds: string[];
 }

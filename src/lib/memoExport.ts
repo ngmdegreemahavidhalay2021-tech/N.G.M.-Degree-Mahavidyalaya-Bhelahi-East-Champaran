@@ -44,15 +44,23 @@ export interface MemoHeaderLines {
   line5: string;
 }
 
+export function formatMemoPaperLabel(category: string, paperName?: string): string {
+  const catLabel = (category || 'MJC').trim().toUpperCase();
+  const cleanPaper = (paperName || '').trim().replace(/\s+/g, ' ').toUpperCase();
+  if (!cleanPaper) return catLabel;
+  if (cleanPaper.includes(catLabel)) return cleanPaper;
+  return `${catLabel} ${cleanPaper}`;
+}
+
 export function buildMemoHeaderLines(sheet: MemoSheetData): MemoHeaderLines {
   const semLabel = formatMemoSemester(sheet.semester);
   const sessLabel = (sheet.session || '').trim();
   const subjLabel = (sheet.subject || '').trim().toUpperCase();
-  const catLabel = (sheet.category || 'MJC').trim().toUpperCase();
+  const paperLabel = formatMemoPaperLabel(sheet.category, sheet.paperName);
   const yearLabel = (sheet.examYear || '').trim();
 
   return {
-    line1: `UG CBCS ${semLabel} SEMESTER (${sessLabel}) ${subjLabel} (${catLabel}) PRACTICAL EXAM ${yearLabel}`,
+    line1: `UG CBCS ${semLabel} SEMESTER (${sessLabel}) ${subjLabel} (${paperLabel}) PRACTICAL EXAM ${yearLabel}`,
     line2: `COLLEGE + CENTRE :- ${(sheet.collegeCentre || '').trim()}`,
     line3: `DATE :- ${formatMemoDate(sheet.examDate)}`,
     line4: `PROFESSOR 1 :- ${formatProfessorLine(sheet.professor1Name, sheet.professor1College)}`,
@@ -175,7 +183,8 @@ export async function exportMemoSheetsToExcel(
 
   sheets.forEach((sheet) => {
     const colCount = sheet.columnCount || 5;
-    const rawSheetTitle = `${sheet.subject} (${sheet.category})`;
+    const paperLabel = formatMemoPaperLabel(sheet.category, sheet.paperName);
+    const rawSheetTitle = `${sheet.subject} (${paperLabel})`;
     const sheetName = sanitizeWorksheetName(rawSheetTitle, usedSheetNames);
 
     const ws = workbook.addWorksheet(sheetName, {
@@ -332,9 +341,10 @@ export async function exportMemoSheetsToExcel(
   });
 
   const first = sheets[0];
+  const firstPaper = formatMemoPaperLabel(first.category, first.paperName);
   const defaultName =
     sheets.length === 1
-      ? `MEMO_${first.subject}_${first.category}_${first.session}_${first.semester}.xlsx`
+      ? `MEMO_${first.subject}_${firstPaper}_${first.session}_${first.semester}.xlsx`
       : `MEMO_SHEETS_${first.category}_${first.session}_${first.semester}.xlsx`;
   const cleanFileName = (customFilename || defaultName).replace(/\s+/g, '_');
 
@@ -468,9 +478,10 @@ export function exportMemoSheetsToPDF(
   });
 
   const first = sheets[0];
+  const firstPaper = formatMemoPaperLabel(first.category, first.paperName);
   const defaultName =
     sheets.length === 1
-      ? `MEMO_${first.subject}_${first.category}_${first.session}_${first.semester}.pdf`
+      ? `MEMO_${first.subject}_${firstPaper}_${first.session}_${first.semester}.pdf`
       : `MEMO_SHEETS_${first.category}_${first.session}_${first.semester}.pdf`;
   const cleanFileName = (customFilename || defaultName).replace(/\s+/g, '_');
 
