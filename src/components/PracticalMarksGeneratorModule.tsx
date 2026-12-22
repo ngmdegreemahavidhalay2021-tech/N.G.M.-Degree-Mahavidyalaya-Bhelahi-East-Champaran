@@ -32,6 +32,7 @@ import {
   deletePracticalMarksFmConfig,
   extractAvailableDepartments,
   extractAvailableExamTypes,
+  extractAvailablePapers,
   extractAvailableSubjects,
   fetchPracticalMarksDatabaseSnapshot,
   fetchPracticalMarksFmConfigs,
@@ -44,6 +45,7 @@ import {
   buildPracticalSheetHeaders,
   downloadPracticalMarksWorkbook,
   downloadPracticalMarksZip,
+  formatPracticalPaperLabel,
   getMainSheetName,
   OFFICIAL_DEFAULT_COLLEGE_NAME,
 } from '../lib/practicalMarksExcel';
@@ -202,7 +204,44 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
     [availableExamTypes, selectedExamType]
   );
 
-  // Departments available for active Session + Semester + ExamType + Category
+  // Available papers strictly for the active Session + Semester + ExamType + Category
+  const availableCategoryPapers = useMemo(() => {
+    if (!snapshot || !selectedSession || !selectedSemester || !selectedExamType) return [];
+    return extractAvailablePapers(snapshot, {
+      session: selectedSession,
+      semester: selectedSemester,
+      examType: selectedExamType,
+      category: selectedCategory,
+    });
+  }, [snapshot, selectedSession, selectedSemester, selectedExamType, selectedCategory]);
+
+  // All papers across ALL categories with actual entered marks (for per-paper export buttons, All Papers xlsx, ZIP)
+  const allExamPapersWithMarks = useMemo(() => {
+    if (!snapshot || !selectedSession || !selectedSemester || !selectedExamType) return [];
+    return extractAvailablePapers(snapshot, {
+      session: selectedSession,
+      semester: selectedSemester,
+      examType: selectedExamType,
+      onlyWithActualMarks: true,
+    });
+  }, [snapshot, selectedSession, selectedSemester, selectedExamType]);
+
+  // Auto-select the first paper with marks whenever exam/category changes so papers never accidentally merge
+  useEffect(() => {
+    if (availableCategoryPapers.length === 0) {
+      setSelectedPaperFilter('ALL');
+      return;
+    }
+    const stillValid = availableCategoryPapers.some((p) => p.paperName === selectedPaperFilter);
+    if (!stillValid) {
+      const preferred =
+        availableCategoryPapers.find((p) => p.actualMarksCount > 0 && p.paperName) ||
+        availableCategoryPapers.find((p) => p.paperName);
+      setSelectedPaperFilter(preferred ? preferred.paperName : 'ALL');
+    }
+  }, [availableCategoryPapers, selectedPaperFilter]);
+
+  // Departments available for active Session + Semester + ExamType + Category + Paper
   const availableDepartments = useMemo(() => {
     if (!snapshot || !selectedSession || !selectedSemester || !selectedExamType) return [];
     return extractAvailableDepartments(snapshot, {
@@ -210,8 +249,16 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
       semester: selectedSemester,
       examType: selectedExamType,
       category: selectedCategory,
+      paperFilter: selectedPaperFilter,
     });
-  }, [snapshot, selectedSession, selectedSemester, selectedExamType, selectedCategory]);
+  }, [
+    snapshot,
+    selectedSession,
+    selectedSemester,
+    selectedExamType,
+    selectedCategory,
+    selectedPaperFilter,
+  ]);
 
   useEffect(() => {
     if (selectedDepartmentId === 'ALL') return;
@@ -220,7 +267,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
     }
   }, [availableDepartments, selectedDepartmentId]);
 
-  // Subjects available for active filters
+  // Subjects available for active filters (+ selected Paper)
   const availableSubjects = useMemo(() => {
     if (!snapshot || !selectedSession || !selectedSemester || !selectedExamType) return [];
     return extractAvailableSubjects(snapshot, {
@@ -229,6 +276,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
       examType: selectedExamType,
       category: selectedCategory,
       departmentId: selectedDepartmentId,
+      paperFilter: selectedPaperFilter,
     });
   }, [
     snapshot,
@@ -237,31 +285,15 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
     selectedExamType,
     selectedCategory,
     selectedDepartmentId,
+    selectedPaperFilter,
   ]);
 
   useEffect(() => {
     if (selectedSubject === 'ALL') return;
     if (!availableSubjects.some((s) => s.subject === selectedSubject)) {
       setSelectedSubject('ALL');
-      setSelectedPaperFilter('ALL');
     }
   }, [availableSubjects, selectedSubject]);
-
-  const activeSubjectMeta = useMemo(
-    () => availableSubjects.find((s) => s.subject === selectedSubject) || null,
-    [availableSubjects, selectedSubject]
-  );
-
-  useEffect(() => {
-    if (!activeSubjectMeta || activeSubjectMeta.papers.length <= 1) {
-      setSelectedPaperFilter('ALL');
-    } else if (
-      selectedPaperFilter !== 'ALL' &&
-      !activeSubjectMeta.papers.includes(selectedPaperFilter)
-    ) {
-      setSelectedPaperFilter('ALL');
-    }
-  }, [activeSubjectMeta, selectedPaperFilter]);
 
   // Reset exceeds-FM acknowledgment whenever selection or FM changes
   useEffect(() => {
@@ -277,7 +309,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
     fullMarksInput,
   ]);
 
-  // Active filtered payload for the selected Category/Department/Subject/Paper
+  // Active filtered payload for the selected Category/Paper/Department/Subject
   const selectedPayload = useMemo(() => {
     if (!snapshot || !selectedSession || !selectedSemester || !selectedExamType) return null;
     return buildCategoryPracticalMarksPayload(snapshot, {
@@ -309,41 +341,48 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
     return [...codes, ...extraFromExam];
   }, [subjectTypes, activeExamMeta]);
 
-  // Category-wide payloads (for Major / Minor / MDC / Custom / Combined / Response / ZIP buttons)
-  const categoryPayloads = useMemo(() => {
-    const map: Record<string, ReturnType<typeof buildCategoryPracticalMarksPayload> | null> = {};
-    if (!snapshot || !selectedSession || !selectedSemester || !selectedExamType) {
-      return map;
-    }
-    activeCategoryCodes.forEach((cat) => {
-      map[cat] = buildCategoryPracticalMarksPayload(snapshot, {
+  // Paper-wise payloads (one separate sheet/file per Category + Paper, e.g., MJC 5, MJC 6, MJC 7, MIC 7)
+  const paperPayloads = useMemo(() => {
+    if (!snapshot || !selectedSession || !selectedSemester || !selectedExamType) return [];
+    return allExamPapersWithMarks.map((paperOpt) => ({
+      opt: paperOpt,
+      payload: buildCategoryPracticalMarksPayload(snapshot, {
         session: selectedSession,
         semester: selectedSemester,
         examType: selectedExamType,
-        category: cat,
+        category: paperOpt.category,
+        paperFilter: paperOpt.paperName || 'ALL',
         fullMarks: effectiveFullMarks,
         collegeName: OFFICIAL_DEFAULT_COLLEGE_NAME,
-      });
-    });
-    return map;
-  }, [snapshot, selectedSession, selectedSemester, selectedExamType, effectiveFullMarks, activeCategoryCodes]);
+      }),
+    }));
+  }, [
+    snapshot,
+    selectedSession,
+    selectedSemester,
+    selectedExamType,
+    allExamPapersWithMarks,
+    effectiveFullMarks,
+  ]);
 
-  const nonEmptyCategoryPayloads = useMemo(
-    () =>
-      activeCategoryCodes
-        .map((cat) => categoryPayloads[cat])
-        .filter((p): p is NonNullable<typeof p> => Boolean(p && p.rows.length > 0)),
-    [categoryPayloads, activeCategoryCodes]
+  const nonEmptyPaperPayloads = useMemo(
+    () => paperPayloads.filter((entry) => entry.payload.rows.length > 0).map((entry) => entry.payload),
+    [paperPayloads]
   );
 
-  // Check if any category in combined export has validation issues
+  // Resolved active paper label (e.g. "MJC 5" or fallback "MJC")
+  const activePaperName =
+    selectedPayload?.paperName || (selectedPaperFilter !== 'ALL' ? selectedPaperFilter : undefined);
+  const activePaperLabel = formatPracticalPaperLabel(selectedCategory, activePaperName);
+
+  // Check if any paper in combined export has validation issues
   const allCombinedExceedsFm = useMemo(
-    () => nonEmptyCategoryPayloads.flatMap((p) => p.summary.exceedsFmStudents),
-    [nonEmptyCategoryPayloads]
+    () => nonEmptyPaperPayloads.flatMap((p) => p.summary.exceedsFmStudents),
+    [nonEmptyPaperPayloads]
   );
   const allCombinedInvalid = useMemo(
-    () => nonEmptyCategoryPayloads.flatMap((p) => p.summary.invalidMarksStudents),
-    [nonEmptyCategoryPayloads]
+    () => nonEmptyPaperPayloads.flatMap((p) => p.summary.invalidMarksStudents),
+    [nonEmptyPaperPayloads]
   );
 
   // Preview rows filtered by search + status
@@ -420,6 +459,8 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
       const filename = buildPracticalExportFilename({
         kind: 'SINGLE_CATEGORY',
         category: selectedPayload.category,
+        paperName: selectedPayload.paperName,
+        subject: selectedSubject,
         session: selectedPayload.session,
         semester: selectedPayload.semester,
       });
@@ -438,29 +479,31 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
     }
   };
 
-  const handleExportCategory = async (cat: SubjectType) => {
-    const payload = categoryPayloads[cat];
-    if (!payload) return;
+  const handleExportSinglePaper = async (
+    payload: NonNullable<typeof selectedPayload>,
+    paperLabel: string
+  ) => {
     if (!canProceedExport([payload])) return;
 
     try {
-      setExportingKey(`cat_${cat}`);
+      setExportingKey(`paper_${paperLabel}`);
       setStatusMessage(null);
       const filename = buildPracticalExportFilename({
         kind: 'SINGLE_CATEGORY',
-        category: cat,
+        category: payload.category,
+        paperName: payload.paperName,
         session: payload.session,
         semester: payload.semester,
       });
       await downloadPracticalMarksWorkbook([payload], filename);
       setStatusMessage({
         type: 'success',
-        text: `Downloaded ${filename} (${payload.rows.length} students, F.M.-${effectiveFullMarks}).`,
+        text: `Downloaded ${filename} (${payload.rows.length} rows, F.M.-${effectiveFullMarks}).`,
       });
     } catch (err: any) {
       setStatusMessage({
         type: 'error',
-        text: err?.message || `Failed to generate ${mapCategoryToDisplay(cat)} file.`,
+        text: err?.message || `Failed to generate ${paperLabel} file.`,
       });
     } finally {
       setExportingKey(null);
@@ -468,7 +511,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
   };
 
   const handleExportAllCombined = async () => {
-    if (!canProceedExport(nonEmptyCategoryPayloads)) return;
+    if (!canProceedExport(nonEmptyPaperPayloads)) return;
     try {
       setExportingKey('all_combined');
       setStatusMessage(null);
@@ -477,10 +520,10 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
         session: selectedSession,
         semester: selectedSemester,
       });
-      await downloadPracticalMarksWorkbook(nonEmptyCategoryPayloads, filename);
+      await downloadPracticalMarksWorkbook(nonEmptyPaperPayloads, filename);
       setStatusMessage({
         type: 'success',
-        text: `Downloaded ${filename} with ${nonEmptyCategoryPayloads.length} active practical category worksheet(s).`,
+        text: `Downloaded ${filename} with ${nonEmptyPaperPayloads.length} separate paper worksheet(s).`,
       });
     } catch (err: any) {
       setStatusMessage({
@@ -493,18 +536,18 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
   };
 
   const handleExportZip = async () => {
-    if (!canProceedExport(nonEmptyCategoryPayloads)) return;
+    if (!canProceedExport(nonEmptyPaperPayloads)) return;
     try {
       setExportingKey('zip');
       setStatusMessage(null);
       await downloadPracticalMarksZip(
-        nonEmptyCategoryPayloads,
+        nonEmptyPaperPayloads,
         selectedSession,
         selectedSemester
       );
       setStatusMessage({
         type: 'success',
-        text: `Downloaded ZIP archive containing ${nonEmptyCategoryPayloads.length} category Practical Marks Excel file(s).`,
+        text: `Downloaded ZIP archive containing ${nonEmptyPaperPayloads.length} separate paper Excel file(s).`,
       });
     } catch (err: any) {
       setStatusMessage({
@@ -846,26 +889,43 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                 </div>
               </div>
 
-              {/* Optional Paper Filter if > 1 paper exists under selected subject */}
-              {activeSubjectMeta && activeSubjectMeta.papers.length > 1 && (
-                <div>
-                  <label className="block text-slate-400 mb-1 font-semibold">
-                    Paper Filter (Optional)
-                  </label>
-                  <select
-                    value={selectedPaperFilter}
-                    onChange={(e) => setSelectedPaperFilter(e.target.value)}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-blue-500"
-                  >
-                    <option value="ALL">
-                      All Papers Combined ({activeSubjectMeta.papers.join(', ')})
-                    </option>
-                    {activeSubjectMeta.papers.map((paper) => (
-                      <option key={paper} value={paper}>
-                        {paper}
-                      </option>
-                    ))}
-                  </select>
+              {/* Always-visible Paper Selector (MJC 5, MJC 6, MJC 7 separate!) */}
+              {availableCategoryPapers.length > 0 && (
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-slate-300 font-semibold text-[11px] uppercase tracking-wider">
+                      Paper ({activeCategoryDisplay}) *
+                    </label>
+                    <span className="text-[10px] text-slate-400">
+                      Each paper exports separately with its own heading
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {availableCategoryPapers.map((paperOpt) => {
+                      const isActive =
+                        selectedPaperFilter === paperOpt.paperName ||
+                        (!paperOpt.paperName && selectedPaperFilter === 'ALL');
+                      return (
+                        <button
+                          key={`${paperOpt.category}::${paperOpt.paperName || 'NONE'}`}
+                          type="button"
+                          onClick={() => setSelectedPaperFilter(paperOpt.paperName || 'ALL')}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                            isActive
+                              ? 'bg-blue-600 text-white border-blue-500 shadow-sm'
+                              : paperOpt.actualMarksCount > 0
+                                ? 'bg-slate-900 text-slate-200 border-slate-700 hover:border-blue-500/60'
+                                : 'bg-slate-900/50 text-slate-500 border-slate-800 hover:text-slate-300'
+                          }`}
+                        >
+                          {paperOpt.paperLabel}{' '}
+                          <span className="font-mono text-[10px] opacity-80">
+                            ({paperOpt.actualMarksCount})
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
 
@@ -909,13 +969,13 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                   </div>
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Excel column heading:{' '}
+                  Heading:{' '}
                   <code className="text-blue-400 font-mono">
-                    Marks Obtained (F.M.-{effectiveFullMarks})
+                    Subject : {activePaperLabel} (Practical)
                   </code>{' '}
                   &bull; Worksheet:{' '}
                   <code className="text-emerald-400 font-mono">
-                    {getMainSheetName(selectedCategory, effectiveFullMarks)}
+                    {getMainSheetName(selectedCategory, effectiveFullMarks, activePaperName)}
                   </code>
                 </p>
               </div>
@@ -1089,7 +1149,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                 2. Pre-Download Validation &amp; Summary
               </h3>
               <span className="text-[11px] font-mono text-blue-400">
-                {activeCategoryDisplay} ({selectedCategory})
+                {activePaperLabel} ({activeCategoryDisplay})
               </span>
             </div>
 
@@ -1160,10 +1220,16 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
+                    <span className="text-slate-500">Paper / Category:</span>
+                    <span className="font-semibold text-blue-300">
+                      {activePaperLabel} ({activeCategoryDisplay})
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
                     <span className="text-slate-500">Department / Subject:</span>
                     <span className="font-semibold text-right truncate max-w-[210px]">
                       {selectedDeptLabel} /{' '}
-                      {selectedSubject === 'ALL' ? `All ${activeCategoryDisplay}` : selectedSubject}
+                      {selectedSubject === 'ALL' ? `All ${activePaperLabel}` : selectedSubject}
                     </span>
                   </div>
                 </div>
@@ -1196,7 +1262,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                             className="flex items-center justify-between px-2 py-1 rounded bg-slate-950/80 border border-rose-500/20 text-rose-200"
                           >
                             <span className="font-mono truncate">
-                              {st.rollNumber} ({st.subject}) &bull; {st.studentName}
+                              {st.rollNumber} ({st.subject}{st.paperName ? ` • ${st.paperName}` : ''}) &bull; {st.studentName}
                             </span>
                             <strong className="font-mono text-rose-400 shrink-0 ml-2">
                               {st.displayMarks} &gt; {effectiveFullMarks}
@@ -1273,36 +1339,31 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
               ) : (
                 <FileSpreadsheet className="w-4 h-4" />
               )}
-              <span>Generate Selected Practical Marks File</span>
+              <span>Generate {activePaperLabel} Practical Marks File</span>
             </button>
 
-            <div className="grid grid-cols-3 gap-2">
-              {activeCategoryCodes
-                .filter(
-                  (cat) =>
-                    (SUBJECT_TYPES as readonly string[]).includes(cat) ||
-                    (categoryPayloads[cat]?.rows.length || 0) > 0
-                )
-                .map((cat) => {
-                  const payload = categoryPayloads[cat];
-                  const label = mapCategoryToDisplay(cat);
-                  const count = payload?.rows.length || 0;
+            {/* Quick per-paper export buttons (e.g. MJC 5 File, MJC 6 File, MJC 7 File, MIC 7 File) */}
+            {paperPayloads.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {paperPayloads.map(({ opt, payload }) => {
+                  const count = payload.rows.length;
                   return (
                     <button
-                      key={cat}
+                      key={`${opt.category}::${opt.paperName || 'NONE'}`}
                       type="button"
-                      onClick={() => handleExportCategory(cat)}
+                      onClick={() => handleExportSinglePaper(payload, opt.paperLabel)}
                       disabled={exportingKey !== null || count === 0 || !parsedFullMarks}
                       className="inline-flex flex-col items-center justify-center px-2 py-2 rounded-xl text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 disabled:opacity-40 transition-all cursor-pointer"
                     >
-                      <span>{label} File</span>
+                      <span>{opt.paperLabel} File</span>
                       <span className="text-[10px] font-mono text-slate-400">
                         {count} rows
                       </span>
                     </button>
                   );
                 })}
-            </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
@@ -1310,7 +1371,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                 onClick={handleExportAllCombined}
                 disabled={
                   exportingKey !== null ||
-                  nonEmptyCategoryPayloads.length === 0 ||
+                  nonEmptyPaperPayloads.length === 0 ||
                   !parsedFullMarks
                 }
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-45 transition-all cursor-pointer"
@@ -1320,7 +1381,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                 ) : (
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                 )}
-                <span>All Available (.xlsx)</span>
+                <span>All Papers ({nonEmptyPaperPayloads.length} Tabs .xlsx)</span>
               </button>
 
               <button
@@ -1328,7 +1389,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                 onClick={handleExportZip}
                 disabled={
                   exportingKey !== null ||
-                  nonEmptyCategoryPayloads.length === 0 ||
+                  nonEmptyPaperPayloads.length === 0 ||
                   !parsedFullMarks
                 }
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-45 transition-all cursor-pointer"
@@ -1338,7 +1399,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                 ) : (
                   <Archive className="w-3.5 h-3.5" />
                 )}
-                <span>Download ZIP Archive</span>
+                <span>ZIP ({nonEmptyPaperPayloads.length} Separate Files)</span>
               </button>
             </div>
           </div>
@@ -1351,7 +1412,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
           <div className="flex items-center gap-3">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-200">
               Preview Before Download:{' '}
-              {getMainSheetName(selectedCategory, effectiveFullMarks)}
+              {getMainSheetName(selectedCategory, effectiveFullMarks, activePaperName)}
             </h4>
           </div>
 

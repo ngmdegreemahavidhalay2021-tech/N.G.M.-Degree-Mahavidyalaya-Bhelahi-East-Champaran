@@ -25,10 +25,19 @@ import {
   PracticalExamTypeOption,
   PracticalMarksDepartmentOption,
   PracticalMarksFmConfig,
+  PracticalMarksPaperOption,
   PracticalMarksSubjectOption,
   PracticalStudentMarkRow,
 } from '../types/practicalMarksGenerator';
+import { formatPracticalPaperLabel } from '../lib/practicalMarksExcel';
 import { normalizeSemester } from './collegeService';
+
+export function normalizePaperName(raw?: string | null): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+}
 
 export interface PracticalMarksDatabaseSnapshot {
   sessions: AcademicSession[];
@@ -441,7 +450,127 @@ function getMatchingFormsAndAssignments(
 }
 
 /**
- * Extracts available departments for the active Session + Semester + Exam Type + Category.
+ * Extracts available distinct papers (e.g. MJC 5, MJC 6, MJC 7, MIC 7) strictly from
+ * eligible created Practical Forms / Examiner Assignments for the active scope.
+ * Sorted naturally (MJC 5, MJC 6, MJC 7, MJC 10, MJC 11, MJC 12, MIC 7, MIC 8).
+ */
+export function extractAvailablePapers(
+  snapshot: PracticalMarksDatabaseSnapshot,
+  params: {
+    session: string;
+    semester: string;
+    examType: string;
+    category?: SubjectType;
+    departmentId?: string;
+    onlyWithActualMarks?: boolean;
+  }
+): PracticalMarksPaperOption[] {
+  if (!params.session || !params.semester || !params.examType) return [];
+
+  const deptFilter = params.departmentId && params.departmentId !== 'ALL' ? params.departmentId : null;
+  const { forms, assignments } = getMatchingFormsAndAssignments(snapshot, {
+    session: params.session,
+    semester: params.semester,
+    examType: params.examType,
+    category: params.category,
+  });
+
+  const filteredForms = deptFilter ? forms.filter((f) => f.departmentId === deptFilter) : forms;
+  const formById = new Map(filteredForms.map((f) => [f.id, f]));
+
+  const paperMap = new Map<
+    string,
+    {
+      category: SubjectType;
+      paperName: string;
+      paperLabel: string;
+      rollKeys: Set<string>;
+      actualMarkKeys: Set<string>;
+    }
+  >();
+
+  const ensurePaper = (category: SubjectType, rawPaper?: string | null) => {
+    const cleanCat = String(category || 'MJC').trim().toUpperCase() as SubjectType;
+    const normPaper = normalizePaperName(rawPaper);
+    const key = `${cleanCat}::${normPaper}`;
+    if (!paperMap.has(key)) {
+      paperMap.set(key, {
+        category: cleanCat,
+        paperName: normPaper,
+        paperLabel: formatPracticalPaperLabel(cleanCat, normPaper),
+        rollKeys: new Set<string>(),
+        actualMarkKeys: new Set<string>(),
+      });
+    }
+    return paperMap.get(key)!;
+  };
+
+  filteredForms.forEach((f) => {
+    ensurePaper((f.subjectType || 'MJC') as SubjectType, f.paperName);
+  });
+
+  snapshot.formEnrollments.forEach((e) => {
+    if (e.status === 'removed') return;
+    const form = formById.get(e.practicalFormId);
+    if (!form) return;
+    const entry = ensurePaper((form.subjectType || 'MJC') as SubjectType, form.paperName);
+    const subj = String(e.subject || form.subjectName || '').trim().toUpperCase();
+    const roll = String(e.rollNumber || e.studentId || e.id).trim().toUpperCase();
+    entry.rollKeys.add(`${form.id}::${subj}::${roll}`);
+  });
+
+  snapshot.marks.forEach((m) => {
+    if (!isActualEnteredMarkRecord(m)) return;
+    if (isCiaOrNonPracticalText(m.subject, m.remarks)) return;
+    const form = formById.get(m.practicalFormId);
+    if (!form) return;
+    const entry = ensurePaper((form.subjectType || 'MJC') as SubjectType, form.paperName);
+    const subj = String(m.subject || form.subjectName || '').trim().toUpperCase();
+    const roll = String(m.rollNumber || m.studentId || m.id).trim().toUpperCase();
+    entry.actualMarkKeys.add(`${form.id}::${subj}::${roll}`);
+  });
+
+  if (!deptFilter && assignments.length > 0) {
+    const assignById = new Map(assignments.map((a) => [a.id, a]));
+    assignments.forEach((a) => {
+      ensurePaper((a.subjectType || 'MJC') as SubjectType, a.paperName);
+    });
+    snapshot.marks.forEach((m: MarksRecord & { assignmentId?: string }) => {
+      if (!isActualEnteredMarkRecord(m) || !m.assignmentId) return;
+      if (isCiaOrNonPracticalText(m.subject, m.remarks)) return;
+      const assign = assignById.get(m.assignmentId);
+      if (!assign) return;
+      const entry = ensurePaper((assign.subjectType || 'MJC') as SubjectType, assign.paperName);
+      const subj = String(m.subject || assign.subjectName || '').trim().toUpperCase();
+      const roll = String(m.rollNumber || m.studentId || m.id).trim().toUpperCase();
+      entry.actualMarkKeys.add(`${assign.id}::${subj}::${roll}`);
+    });
+  }
+
+  return Array.from(paperMap.values())
+    .filter((item) => (params.onlyWithActualMarks ? item.actualMarkKeys.size > 0 : true))
+    .map((item) => ({
+      category: item.category,
+      paperName: item.paperName,
+      paperLabel: item.paperLabel,
+      totalStudents: item.rollKeys.size,
+      actualMarksCount: item.actualMarkKeys.size,
+    }))
+    .sort((a, b) => {
+      if (a.actualMarksCount > 0 && b.actualMarksCount === 0) return -1;
+      if (a.actualMarksCount === 0 && b.actualMarksCount > 0) return 1;
+      const catOrder = (c: string) => {
+        const idx = (SUBJECT_TYPES as readonly string[]).indexOf(c);
+        return idx === -1 ? 99 : idx;
+      };
+      const cc = catOrder(a.category) - catOrder(b.category);
+      if (cc !== 0) return cc;
+      return a.paperLabel.localeCompare(b.paperLabel, undefined, { numeric: true });
+    });
+}
+
+/**
+ * Extracts available departments for the active Session + Semester + Exam Type + Category (+ optional Paper).
  */
 export function extractAvailableDepartments(
   snapshot: PracticalMarksDatabaseSnapshot,
@@ -450,12 +579,18 @@ export function extractAvailableDepartments(
     semester: string;
     examType: string;
     category: SubjectType;
+    paperFilter?: string;
   }
 ): PracticalMarksDepartmentOption[] {
   if (!params.session || !params.semester || !params.examType || !params.category) return [];
 
+  const paperFilter =
+    params.paperFilter && params.paperFilter !== 'ALL' ? normalizePaperName(params.paperFilter) : null;
   const deptById = new Map(snapshot.departments.map((d) => [d.id, d]));
-  const { forms } = getMatchingFormsAndAssignments(snapshot, params);
+  const { forms: rawForms } = getMatchingFormsAndAssignments(snapshot, params);
+  const forms = paperFilter
+    ? rawForms.filter((f) => normalizePaperName(f.paperName) === paperFilter)
+    : rawForms;
   const formById = new Map(forms.map((f) => [f.id, f]));
 
   const deptStats = new Map<string, PracticalMarksDepartmentOption>();
@@ -510,15 +645,25 @@ export function extractAvailableSubjects(
     examType: string;
     category: SubjectType;
     departmentId?: string;
+    paperFilter?: string;
   }
 ): PracticalMarksSubjectOption[] {
   if (!params.session || !params.semester || !params.examType || !params.category) return [];
 
   const deptFilter = params.departmentId && params.departmentId !== 'ALL' ? params.departmentId : null;
+  const paperFilter =
+    params.paperFilter && params.paperFilter !== 'ALL' ? normalizePaperName(params.paperFilter) : null;
   const deptById = new Map(snapshot.departments.map((d) => [d.id, d]));
-  const { forms, assignments } = getMatchingFormsAndAssignments(snapshot, params);
+  const { forms, assignments: rawAssignments } = getMatchingFormsAndAssignments(snapshot, params);
 
-  const filteredForms = deptFilter ? forms.filter((f) => f.departmentId === deptFilter) : forms;
+  const filteredForms = forms.filter((f) => {
+    if (deptFilter && f.departmentId !== deptFilter) return false;
+    if (paperFilter && normalizePaperName(f.paperName) !== paperFilter) return false;
+    return true;
+  });
+  const assignments = paperFilter
+    ? rawAssignments.filter((a) => normalizePaperName(a.paperName) === paperFilter)
+    : rawAssignments;
   const formById = new Map(filteredForms.map((f) => [f.id, f]));
 
   const subjectMap = new Map<
@@ -704,7 +849,7 @@ export function buildCategoryPracticalMarksPayload(
   const subjFilter =
     params.subject && params.subject !== 'ALL' ? params.subject.trim().toUpperCase() : null;
   const paperFilter =
-    params.paperFilter && params.paperFilter !== 'ALL' ? params.paperFilter.trim().toUpperCase() : null;
+    params.paperFilter && params.paperFilter !== 'ALL' ? normalizePaperName(params.paperFilter) : null;
 
   const { forms, assignments } = getMatchingFormsAndAssignments(snapshot, {
     session: params.session,
@@ -715,7 +860,7 @@ export function buildCategoryPracticalMarksPayload(
 
   const filteredForms = forms.filter((f) => {
     if (deptFilter && f.departmentId !== deptFilter) return false;
-    if (paperFilter && (f.paperName || '').trim().toUpperCase() !== paperFilter) return false;
+    if (paperFilter && normalizePaperName(f.paperName) !== paperFilter) return false;
     return true;
   });
 
@@ -901,7 +1046,7 @@ export function buildCategoryPracticalMarksPayload(
   // Also include ExaminerAssignment marks if any exist
   if (!deptFilter && assignments.length > 0) {
     assignments.forEach((assign) => {
-      if (paperFilter && (assign.paperName || '').trim().toUpperCase() !== paperFilter) return;
+      if (paperFilter && normalizePaperName(assign.paperName) !== paperFilter) return;
       const aMarks = marksByAssignment.get(assign.id) || [];
       aMarks.forEach((m) => {
         if (!isActualEnteredMarkRecord(m)) return;
@@ -942,10 +1087,11 @@ export function buildCategoryPracticalMarksPayload(
     });
   }
 
-  // Deduplicate by (subject, rollNumber) preferring rows that have actual entered marks
+  // Deduplicate by (subject, paperName, rollNumber) so MJC 5, MJC 6, MJC 7 NEVER overwrite each other
   const dedupMap = new Map<string, PracticalStudentMarkRow>();
   rawRows.forEach((row) => {
-    const key = `${row.subject}::${row.rollNumber.trim().toUpperCase() || row.studentId}`;
+    const pKey = normalizePaperName(row.paperName);
+    const key = `${row.subject}::${pKey}::${row.rollNumber.trim().toUpperCase() || row.studentId}`;
     const existing = dedupMap.get(key);
     if (!existing) {
       dedupMap.set(key, row);
@@ -956,12 +1102,25 @@ export function buildCategoryPracticalMarksPayload(
     }
   });
 
-  // Sort deterministically by Subject, then Roll Number ascending
+  // Sort deterministically by Paper (MJC 5, MJC 6, MJC 7), then Subject, then Roll Number ascending
   const sortedRows = Array.from(dedupMap.values()).sort((a, b) => {
+    const paperCmp = normalizePaperName(a.paperName).localeCompare(
+      normalizePaperName(b.paperName),
+      undefined,
+      { numeric: true }
+    );
+    if (paperCmp !== 0) return paperCmp;
     const subjCmp = a.subject.localeCompare(b.subject);
     if (subjCmp !== 0) return subjCmp;
     return compareRollNumbersAscending(a.rollNumber, b.rollNumber);
   });
+
+  // Determine exact paperName label for heading, sheet tab & filename
+  const distinctPapers = Array.from(
+    new Set(sortedRows.map((r) => normalizePaperName(r.paperName)).filter(Boolean))
+  );
+  const resolvedPaperName =
+    paperFilter || (distinctPapers.length === 1 ? distinctPapers[0] : undefined);
 
   const exceedsFmStudents = sortedRows.filter((r) => r.exceedsFm);
   const invalidMarksStudents = sortedRows.filter((r) => r.isInvalid);
@@ -973,6 +1132,7 @@ export function buildCategoryPracticalMarksPayload(
   const summary: PracticalCategoryValidationSummary = {
     category: params.category,
     categoryDisplay: mapCategoryToDisplay(params.category),
+    paperName: resolvedPaperName,
     fullMarks: fm,
     totalStudents: sortedRows.length,
     marksAvailable,
@@ -988,6 +1148,7 @@ export function buildCategoryPracticalMarksPayload(
   return {
     category: params.category,
     categoryDisplay: mapCategoryToDisplay(params.category),
+    paperName: resolvedPaperName,
     session: params.session,
     semester: params.semester,
     examType: params.examType,

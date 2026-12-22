@@ -33,6 +33,14 @@ export interface PracticalMarksDepartmentOption {
   actualMarksCount: number;
 }
 
+export interface PracticalMarksPaperOption {
+  category: SubjectType;
+  paperName: string;
+  paperLabel: string;
+  totalStudents: number;
+  actualMarksCount: number;
+}
+
 export interface PracticalMarksSubjectOption {
   subject: string;
   departmentIds: string[];
@@ -76,6 +84,7 @@ export interface PracticalStudentMarkRow {
 export interface PracticalCategoryValidationSummary {
   category: SubjectType;
   categoryDisplay: PracticalCategoryDisplay;
+  paperName?: string;
   fullMarks: number;
   totalStudents: number;
   marksAvailable: number;
@@ -91,6 +100,8 @@ export interface PracticalCategoryValidationSummary {
 export interface PracticalCategorySheetPayload {
   category: SubjectType;
   categoryDisplay: PracticalCategoryDisplay;
+  /** Specific paper label (e.g. "MJC 5", "MJC 6", "MIC 7") shown in heading, sheet tab & filename */
+  paperName?: string;
   session: string;
   semester: string;
   examType: string;

@@ -28,8 +28,21 @@ export function formatOrdinalSemesterForPracticalSheet(semester: string): string
   return clean;
 }
 
-export function getMainSheetName(category: SubjectType, fullMarks: number): string {
+export function formatPracticalPaperLabel(category: SubjectType, paperName?: string | null): string {
+  const cleanCat = String(category || 'MJC').trim().toUpperCase();
+  const cleanPaper = String(paperName || '').trim().replace(/\s+/g, ' ').toUpperCase();
+  if (!cleanPaper) return cleanCat;
+  if (cleanPaper.includes(cleanCat)) return cleanPaper;
+  return `${cleanCat} ${cleanPaper}`;
+}
+
+export function getMainSheetName(category: SubjectType, fullMarks: number, paperName?: string): string {
   const fmLabel = Number.isInteger(fullMarks) ? String(fullMarks) : String(fullMarks);
+  const cleanPaper = String(paperName || '').trim().replace(/\s+/g, ' ').toUpperCase();
+  if (cleanPaper) {
+    const paperLabel = formatPracticalPaperLabel(category, cleanPaper);
+    return `${paperLabel} Pr_${fmLabel}`.slice(0, 31);
+  }
   const cleanCat = String(category || 'MJC').trim().toUpperCase();
   const prefix =
     cleanCat === 'MJC'
@@ -48,13 +61,15 @@ export function buildPracticalSheetHeaders(payload: PracticalCategorySheetPayloa
     ? String(payload.fullMarks)
     : String(payload.fullMarks);
   const college = (payload.collegeName || OFFICIAL_DEFAULT_COLLEGE_NAME).trim().toUpperCase();
+  const hasSpecificPaper = Boolean(String(payload.paperName || '').trim());
+  const paperLabel = formatPracticalPaperLabel(payload.category, payload.paperName);
 
   return {
     row1: UNIVERSITY_HEADING,
     row2: `Name of the Examination:- UG ${ordSem} Sem. (${payload.session}) under the CBCS Programme.`,
     row3: `College Name :- ${college}`,
-    row4: 'Practical Marks',
-    col1Header: `Subject : ${payload.category} (Practical)`,
+    row4: hasSpecificPaper ? `Practical Marks (${paperLabel})` : 'Practical Marks',
+    col1Header: `Subject : ${paperLabel} (Practical)`,
     col2Header: 'Roll No.',
     col3Header: `Marks Obtained (F.M.-${fmLabel})`,
   };
@@ -87,7 +102,7 @@ function appendOfficialPracticalWorksheet(
   usedNames: Set<string>
 ) {
   const sheetName = sanitizeSheetNameUnique(
-    getMainSheetName(payload.category, payload.fullMarks),
+    getMainSheetName(payload.category, payload.fullMarks, payload.paperName),
     usedNames
   );
   const headers = buildPracticalSheetHeaders(payload);
@@ -242,6 +257,8 @@ export async function buildPracticalMarksWorkbookBuffer(
 export function buildPracticalExportFilename(params: {
   kind: 'SINGLE_CATEGORY' | 'ALL_COMBINED' | 'ZIP_ARCHIVE';
   category?: SubjectType;
+  paperName?: string;
+  subject?: string;
   session: string;
   semester: string;
 }): string {
@@ -255,16 +272,26 @@ export function buildPracticalExportFilename(params: {
     return `All_Practical_Marks_${sess}_${sem}.xlsx`;
   }
 
-  const cleanCat = String(params.category || 'MDC').trim().toUpperCase();
-  const catLabel =
-    cleanCat === 'MJC'
-      ? 'Major'
-      : cleanCat === 'MIC'
-        ? 'Minor'
-        : cleanCat === 'MDC'
-          ? 'MDC'
-          : cleanCat.replace(/[^A-Z0-9_-]/g, '_');
-  return `${catLabel}_Practical_${sess}_${sem}.xlsx`;
+  const cleanPaper = String(params.paperName || '').trim();
+  const baseLabel = cleanPaper
+    ? formatPracticalPaperLabel(params.category || 'MJC', cleanPaper).replace(/[^A-Z0-9_-]/gi, '_')
+    : (() => {
+        const cleanCat = String(params.category || 'MDC').trim().toUpperCase();
+        return cleanCat === 'MJC'
+          ? 'Major'
+          : cleanCat === 'MIC'
+            ? 'Minor'
+            : cleanCat === 'MDC'
+              ? 'MDC'
+              : cleanCat.replace(/[^A-Z0-9_-]/g, '_');
+      })();
+
+  const subjPart =
+    params.subject && params.subject !== 'ALL'
+      ? `_${params.subject.trim().replace(/[^A-Z0-9_-]/gi, '_')}`
+      : '';
+
+  return `${baseLabel}${subjPart}_Practical_${sess}_${sem}.xlsx`;
 }
 
 function triggerBrowserDownload(bytes: Uint8Array, mimeType: string, filename: string) {
@@ -300,14 +327,23 @@ export async function buildPracticalMarksZipBuffer(
   }
 
   const zip = new JSZip();
+  const usedFileNames = new Set<string>();
   for (const p of nonEmpty) {
     const fileBytes = await buildPracticalMarksWorkbookBuffer([p]);
-    const fileName = buildPracticalExportFilename({
+    let fileName = buildPracticalExportFilename({
       kind: 'SINGLE_CATEGORY',
       category: p.category,
+      paperName: p.paperName,
       session: p.session,
       semester: p.semester,
     });
+    if (usedFileNames.has(fileName.toUpperCase())) {
+      let counter = 2;
+      const base = fileName.replace(/\.xlsx$/i, '');
+      while (usedFileNames.has(`${base}_${counter}.xlsx`.toUpperCase())) counter++;
+      fileName = `${base}_${counter}.xlsx`;
+    }
+    usedFileNames.add(fileName.toUpperCase());
     zip.file(fileName, fileBytes);
   }
 
