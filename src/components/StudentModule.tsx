@@ -116,8 +116,8 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
       createdAt: '',
     }))
   );
-  const [selectedSession, setSelectedSession] = useState<string>('2025-29');
-  const [selectedSemester, setSelectedSemester] = useState<string>('Semester 1');
+  const [selectedSession, setSelectedSession] = useState<string>('');
+  const [selectedSemester, setSelectedSemester] = useState<string>('');
   const [selectedSubjectType, setSelectedSubjectType] = useState<SubjectType>('MJC');
 
   // Master Practical Subjects State
@@ -350,18 +350,15 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
         if (cancelled) return;
         setSessions(sessList);
         if (sessList.length > 0) {
-          setSelectedSession((curr) => {
-            if (curr && sessList.some((s) => s.sessionName === curr)) return curr;
-            const has2025 = sessList.find((s) => s.sessionName === '2025-29');
-            return has2025 ? '2025-29' : sessList[0].sessionName;
-          });
+          setSelectedSession((curr) =>
+            curr && sessList.some((s) => s.sessionName === curr) ? curr : ''
+          );
         }
         if (semList.length > 0) {
           setSemesters(semList);
-          setSelectedSemester((curr) => {
-            if (curr && semList.some((s) => s.semesterName === curr)) return curr;
-            return semList[0].semesterName;
-          });
+          setSelectedSemester((curr) =>
+            curr && semList.some((s) => s.semesterName === curr) ? curr : ''
+          );
         }
         if (subjTypeList.length > 0) {
           setSubjectTypes(subjTypeList);
@@ -385,6 +382,13 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
 
   useEffect(() => {
     let cancelled = false;
+    if (!selectedSession || !selectedSemester) {
+      setPapers([]);
+      setPaperStudentsMap({});
+      setPaperAssignmentsMap({});
+      setLoadingPapers(false);
+      return;
+    }
     (async () => {
       try {
         setLoadingPapers(true);
@@ -426,6 +430,12 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
   }, [selectedSession, selectedSemester, selectedSubjectType]);
 
   const loadPapersForSelection = async () => {
+    if (!selectedSession || !selectedSemester) {
+      setPapers([]);
+      setPaperStudentsMap({});
+      setPaperAssignmentsMap({});
+      return;
+    }
     try {
       setLoadingPapers(true);
       const papersList = await getAcademicPapers(selectedSession, selectedSemester, selectedSubjectType);
@@ -1068,6 +1078,7 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
               onChange={(e) => setSelectedSession(e.target.value)}
               className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs font-semibold text-slate-100 focus:outline-none focus:border-blue-500"
             >
+              <option value="">-- Choose Session --</option>
               {sessions.map((s) => (
                 <option key={s.id} value={s.sessionName}>
                   {s.sessionName} {s.isActive ? '' : '(Inactive)'}
@@ -1095,6 +1106,7 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
               onChange={(e) => setSelectedSemester(e.target.value)}
               className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs font-semibold text-slate-100 focus:outline-none focus:border-blue-500"
             >
+              <option value="">-- Choose Semester --</option>
               {semesters.map((sem) => (
                 <option key={sem.id} value={sem.semesterName}>
                   {sem.semesterName} {sem.isActive === false ? '(Inactive)' : ''}
@@ -1149,10 +1161,10 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-semibold text-slate-400">Current Scope:</span>
             <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded bg-blue-500/10 text-blue-300 border border-blue-500/20">
-              {selectedSession}
+              {selectedSession || 'Not Selected'}
             </span>
             <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
-              {selectedSemester}
+              {selectedSemester || 'Not Selected'}
             </span>
             <span className="font-mono text-xs font-bold px-2.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
               {selectedSubjectType}
@@ -1164,13 +1176,14 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
 
           {/* Add Paper Button */}
           <button
+            disabled={!selectedSession || !selectedSemester}
             onClick={() => {
               setEditingPaper(null);
               setManualPaperName('');
               setPaperError(null);
               setShowAddPaperModal(true);
             }}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-600/25 transition-all whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-600/25 transition-all whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Plus className="w-4 h-4" />
             <span>Add Paper ({selectedSubjectType})</span>
@@ -1178,7 +1191,17 @@ export const StudentModule: React.FC<StudentModuleProps> = ({
         </div>
 
         {/* Papers List: Each Paper displays its own separate Excel Upload Section */}
-        {loadingPapers ? (
+        {!selectedSession || !selectedSemester ? (
+          <div className="p-12 text-center text-slate-400 bg-slate-900/50 border border-dashed border-slate-800 rounded-2xl space-y-2">
+            <Layers className="w-10 h-10 mx-auto text-slate-600" />
+            <h4 className="text-sm font-bold text-slate-300">
+              Please choose Academic Session and Semester
+            </h4>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              Select a session and semester above to view papers, manage Excel uploads, or add new papers.
+            </p>
+          </div>
+        ) : loadingPapers ? (
           <div className="p-12 text-center text-slate-400 bg-slate-900 border border-slate-800 rounded-2xl">
             <div className="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-2" />
             <p className="text-xs">Loading papers and student rosters...</p>

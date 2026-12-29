@@ -43,8 +43,8 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
   collegeName,
 }) => {
   // Filter States
-  const [selectedSession, setSelectedSession] = useState('ALL');
-  const [selectedSemester, setSelectedSemester] = useState('ALL');
+  const [selectedSession, setSelectedSession] = useState('');
+  const [selectedSemester, setSelectedSemester] = useState('');
   const [selectedDeptId, setSelectedDeptId] = useState('ALL');
   const [selectedPracticalSubject, setSelectedPracticalSubject] = useState('ALL');
   const [selectedIncharge, setSelectedIncharge] = useState('ALL');
@@ -53,43 +53,59 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
   const [marksStatus, setMarksStatus] = useState<'ALL' | 'ENTERED' | 'PENDING'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Loaded database snapshots
+  // Loaded database snapshots (cached per formId to avoid repeated Firestore reads)
   const [enrollmentsMap, setEnrollmentsMap] = useState<Record<string, FormEnrollment[]>>({});
   const [marksMap, setMarksMap] = useState<Record<string, MarksRecord[]>>({});
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const loadedFormIdsRef = React.useRef<Set<string>>(new Set());
 
-  const formsSignature = React.useMemo(
-    () =>
-      forms
-        .map((f) => `${f.id}:${f.updatedAt || ''}:${f.status}:${f.studentCount || 0}`)
-        .join('|'),
+  const sessionOptions = React.useMemo(
+    () => Array.from(new Set(forms.map((f) => (f.session || f.examYear || '').trim()).filter(Boolean))).sort(),
+    [forms]
+  );
+  const semesterOptions = React.useMemo(
+    () => Array.from(new Set(forms.map((f) => (f.semester || '').trim()).filter(Boolean))).sort(),
     [forms]
   );
 
-  useEffect(() => {
-    loadAllRecords();
-  }, [formsSignature]);
+  const matchingForms = React.useMemo(() => {
+    if (!selectedSession || !selectedSemester) return [];
+    return forms.filter(
+      (f) =>
+        (f.session || f.examYear || '').trim() === selectedSession &&
+        (f.semester || '').trim() === selectedSemester
+    );
+  }, [forms, selectedSession, selectedSemester]);
 
-  const loadAllRecords = async () => {
+  useEffect(() => {
+    if (!selectedSession || !selectedSemester) return;
+    loadScopedRecords(matchingForms);
+  }, [selectedSession, selectedSemester, matchingForms]);
+
+  const loadScopedRecords = async (targetForms: PracticalForm[]) => {
+    const toFetch = targetForms.filter((f) => !loadedFormIdsRef.current.has(f.id));
+    if (toFetch.length === 0) return;
+
     try {
       setLoading(true);
-      const enrMap: Record<string, FormEnrollment[]> = {};
-      const mrkMap: Record<string, MarksRecord[]> = {};
+      const nextEnr: Record<string, FormEnrollment[]> = {};
+      const nextMrk: Record<string, MarksRecord[]> = {};
 
       await Promise.all(
-        forms.map(async (f) => {
+        toFetch.map(async (f) => {
           const [enr, mrk] = await Promise.all([
             getFormEnrollments(f.id),
             getFormMarks(f.id),
           ]);
-          enrMap[f.id] = enr;
-          mrkMap[f.id] = mrk;
+          nextEnr[f.id] = enr;
+          nextMrk[f.id] = mrk;
+          loadedFormIdsRef.current.add(f.id);
         })
       );
 
-      setEnrollmentsMap(enrMap);
-      setMarksMap(mrkMap);
+      setEnrollmentsMap((prev) => ({ ...prev, ...nextEnr }));
+      setMarksMap((prev) => ({ ...prev, ...nextMrk }));
     } catch (err) {
       console.error('Error loading export data:', err);
     } finally {
@@ -118,6 +134,7 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
 
   // Filtered dataset for export and preview
   const filteredRecords = React.useMemo(() => {
+    if (!selectedSession || !selectedSemester) return [];
     return generateExportRecords(
       forms,
       departments,
@@ -228,8 +245,8 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
               onChange={(e) => setSelectedSession(e.target.value)}
               className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
             >
-              <option value="ALL">All Academic Sessions</option>
-              {sessions.map((s) => (
+              <option value="">-- Choose Session --</option>
+              {sessionOptions.map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}
             </select>
@@ -243,8 +260,8 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
               onChange={(e) => setSelectedSemester(e.target.value)}
               className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
             >
-              <option value="ALL">All Semesters</option>
-              {semesters.map((s) => (
+              <option value="">-- Choose Semester --</option>
+              {semesterOptions.map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}
             </select>

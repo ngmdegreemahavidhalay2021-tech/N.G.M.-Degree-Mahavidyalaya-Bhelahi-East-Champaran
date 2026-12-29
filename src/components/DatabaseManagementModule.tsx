@@ -108,7 +108,7 @@ export const DatabaseManagementModule: React.FC<DatabaseManagementModuleProps> =
 }) => {
   const [activeTab, setActiveTab] = useState<ActiveTab>('session-cleanup');
   const [usage, setUsage] = useState<DatabaseUsageMetrics | null>(null);
-  const [selectedSession, setSelectedSession] = useState<string>('2024-28');
+  const [selectedSession, setSelectedSession] = useState<string>('');
   const [availableSessions, setAvailableSessions] = useState<string[]>([...ALL_ACADEMIC_SESSIONS]);
   const [preview, setPreview] = useState<SessionDeletionPreview | null>(null);
   const [auditLogs, setAuditLogs] = useState<DeletionAuditLogEntry[]>([]);
@@ -150,7 +150,7 @@ export const DatabaseManagementModule: React.FC<DatabaseManagementModuleProps> =
 
       const sorted = Array.from(sessionSet).sort((a, b) => a.localeCompare(b));
       setAvailableSessions(sorted);
-      setSelectedSession((prev) => (sorted.includes(prev) ? prev : sorted[0] || '2024-28'));
+      setSelectedSession((prev) => (prev && sorted.includes(prev) ? prev : ''));
     } catch (err: any) {
       setStatusMessage({
         type: 'error',
@@ -200,6 +200,8 @@ export const DatabaseManagementModule: React.FC<DatabaseManagementModuleProps> =
   useEffect(() => {
     if (selectedSession) {
       loadPreview(selectedSession);
+    } else {
+      setPreview(null);
     }
   }, [selectedSession, loadPreview]);
 
@@ -207,7 +209,7 @@ export const DatabaseManagementModule: React.FC<DatabaseManagementModuleProps> =
     setStatusMessage(null);
     await Promise.all([
       loadUsageAndSessions(),
-      loadPreview(selectedSession),
+      selectedSession ? loadPreview(selectedSession) : Promise.resolve(),
       loadAuditLogs(),
     ]);
   };
@@ -592,6 +594,7 @@ export const DatabaseManagementModule: React.FC<DatabaseManagementModuleProps> =
               onChange={(e) => setSelectedSession(e.target.value)}
               className="px-3.5 py-2 rounded-xl bg-slate-950 border border-slate-700 text-sm font-semibold text-white focus:outline-none focus:border-blue-500"
             >
+              <option value="">-- Choose Session --</option>
               {availableSessions.map((sess) => (
                 <option key={sess} value={sess}>
                   {sess}
@@ -610,7 +613,7 @@ export const DatabaseManagementModule: React.FC<DatabaseManagementModuleProps> =
             <button
               type="button"
               onClick={() => handleDownloadBackup(selectedSession)}
-              disabled={exportingBackup || loadingPreview}
+              disabled={!selectedSession || exportingBackup || loadingPreview}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 transition whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               {exportingBackup ? (
@@ -619,7 +622,9 @@ export const DatabaseManagementModule: React.FC<DatabaseManagementModuleProps> =
                 <Download className="w-3.5 h-3.5" />
               )}
               <span>
-                {backupDownloadedForSession[selectedSession]
+                {!selectedSession
+                  ? 'Export Session Backup'
+                  : backupDownloadedForSession[selectedSession]
                   ? `Backup Saved (${selectedSession})`
                   : `Export Session Backup (${selectedSession})`}
               </span>
@@ -631,7 +636,11 @@ export const DatabaseManagementModule: React.FC<DatabaseManagementModuleProps> =
       {/* TAB 1: SESSION-WISE DELETE MANAGEMENT */}
       {activeTab === 'session-cleanup' && (
         <div className="space-y-5">
-          {loadingPreview && !preview ? (
+          {!selectedSession ? (
+            <div className="bg-slate-900 border border-dashed border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400">
+              Please choose an academic session above to inspect records or run a backup/cleanup.
+            </div>
+          ) : loadingPreview && !preview ? (
             <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 flex items-center justify-center gap-2.5 text-xs text-slate-400">
               <Loader2 className="w-4 h-4 animate-spin text-blue-400" />
               <span>Scanning Firestore collections for session {selectedSession}...</span>

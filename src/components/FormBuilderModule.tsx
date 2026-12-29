@@ -502,15 +502,15 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
   const handleOpenEdit = (form: PracticalForm) => {
     setEditingForm(form);
     setTitle(form.title);
-    setSelectedSession(form.session || form.examYear || '2025-29');
-    setSelectedSemester(form.semester || 'Semester 2');
+    setSelectedSession(form.session || form.examYear || '');
+    setSelectedSemester(form.semester || '');
     setSelectedSubjectType(form.subjectType || 'MJC');
     setSelectedPaperId(form.paperId || '');
     setSelectedDepartmentId(form.departmentId);
 
     const activeSubjs = getFormActiveSubjects(form);
     const subjs = activeSubjs.map((s) => s.subjectName);
-    setSelectedPracticalSubjects(subjs.length > 0 ? subjs : [form.subjectName || 'GEOGRAPHY']);
+    setSelectedPracticalSubjects(subjs.length > 0 ? subjs : form.subjectName ? [form.subjectName] : []);
 
     setInchargeName(form.inchargeName || '');
     setExaminerName(form.examinerName || '');
@@ -917,34 +917,6 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
       </div>
 
       {/* Internal Module Tabs: Practical Forms vs Verify & Examiner Links */}
-      <div className="flex items-center gap-2 bg-slate-900/70 p-1.5 rounded-xl border border-slate-800 w-fit">
-        <button
-          type="button"
-          onClick={() => setCurrentTab('forms')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-            currentTab === 'forms'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <FileEdit className="w-3.5 h-3.5" />
-          <span>Practical Forms ({forms.length})</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setCurrentTab('links')}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-            currentTab === 'links'
-              ? 'bg-blue-600 text-white shadow-sm'
-              : 'text-slate-400 hover:text-slate-200'
-          }`}
-        >
-          <Link2 className="w-3.5 h-3.5" />
-          <span>Verify &amp; Examiner Links ({forms.length})</span>
-        </button>
-      </div>
-
       {currentTab === 'links' ? (
         <LinkManagementModule
           forms={forms}
@@ -989,18 +961,6 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
             ))}
           </select>
 
-          {/* Status Filter */}
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="bg-slate-950 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-300 focus:outline-none focus:border-blue-500"
-          >
-            <option value="ALL">All Statuses</option>
-            <option value="published">Published</option>
-            <option value="draft">Draft</option>
-            <option value="closed">Closed</option>
-          </select>
-
           <button
             onClick={onRefresh}
             className="p-2 rounded-lg bg-slate-950 border border-slate-800 text-slate-400 hover:text-slate-200 transition-colors"
@@ -1033,10 +993,10 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
           {filteredForms.map((form) => {
             const isCopied = copiedToken === form.token;
-            const sessionVal = form.session || form.examYear || '2025-29';
-            const semesterVal = form.semester || 'Semester 2';
-            const paperVal = form.paperName || 'MJC-5';
-            const inchargeVal = form.inchargeName || 'Kunal Singh';
+            const sessionVal = form.session || form.examYear || '—';
+            const semesterVal = form.semester || '—';
+            const paperVal = form.paperName || '—';
+            const inchargeVal = form.inchargeName || 'Not Assigned';
             const candidateCount = form.studentCount || 0;
             const activeSubjects = form.subjectAssignments && form.subjectAssignments.length > 0
               ? form.subjectAssignments.filter((s) => s.status === 'active')
@@ -1048,41 +1008,19 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                 className="bg-slate-900 border border-slate-800 hover:border-slate-700/90 rounded-2xl p-5 shadow-lg flex flex-col justify-between transition-all"
               >
                 <div>
-                  {/* Top Badges */}
-                  <div className="flex items-start justify-between gap-3 mb-3">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-blue-500/15 text-blue-400 border border-blue-500/30">
-                        {form.subjectCode || 'GEO'}
-                      </span>
-                      <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                        {sessionVal}
-                      </span>
-                      <span className="text-xs font-semibold px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
-                        {semesterVal}
-                      </span>
-                      {form.subjectType && (
-                        <span className="text-xs font-bold px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-300 border border-cyan-500/20">
-                          {form.subjectType}
-                        </span>
-                      )}
-                      <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20">
-                        Paper: {paperVal}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span
-                        className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full uppercase border ${
-                          form.status === 'published'
-                            ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                            : form.status === 'closed'
-                            ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
-                            : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                        }`}
-                      >
-                        {form.status}
-                      </span>
-                    </div>
+                  {/* Clean metadata line */}
+                  <div className="flex items-center gap-2 flex-wrap text-xs text-slate-400 mb-2">
+                    <span className="font-mono font-semibold text-blue-400">{paperVal}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{sessionVal}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{semesterVal}</span>
+                    {form.subjectType && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span>{form.subjectType}</span>
+                      </>
+                    )}
                   </div>
 
                   {/* Form Title & Course */}
@@ -1203,7 +1141,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-blue-600/15 hover:bg-blue-600/25 text-blue-300 border border-blue-500/30 transition cursor-pointer"
                     >
                       <Users className="w-3.5 h-3.5" />
-                      <span>View Candidates ({candidateCount || '209'})</span>
+                      <span>View Candidates ({candidateCount})</span>
                     </button>
 
                     <button
@@ -1508,7 +1446,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                           required
                           value={inchargeName}
                           onChange={(e) => setInchargeName(e.target.value)}
-                          placeholder="e.g. Kunal Singh"
+                          placeholder="Enter subject incharge name"
                           className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500 font-bold"
                         />
                       </div>
@@ -1701,7 +1639,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                       required
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
-                      placeholder="e.g. 2025-29 Semester 2 - GEOGRAPHY (MJC-5) Practical Exam"
+                      placeholder="e.g. Practical Exam Title"
                       className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-blue-500 font-semibold"
                     />
                   </div>
@@ -1727,7 +1665,7 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                         type="text"
                         value={examName}
                         onChange={(e) => setExamName(e.target.value)}
-                        placeholder="2025-29 Semester 2 Practical Examination"
+                        placeholder="e.g. Practical Examination"
                         className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100 focus:outline-none focus:border-blue-500"
                       />
                     </div>

@@ -659,7 +659,7 @@ export const PublicPracticalForm: React.FC<PublicPracticalFormProps> = ({
   const allowDecimals = assignment ? assignment.allowDecimals : practicalForm?.allowDecimals ?? false;
   const examSubTitle = assignment
     ? `Academic Session: ${assignment.session} • ${assignment.semester} (${assignment.subjectType})`
-    : `Session: ${practicalForm?.session || practicalForm?.examYear || '2025-29'} • ${practicalForm?.semester || 'Semester 2'} (${practicalForm?.subjectType || 'MJC'})`;
+    : `Session: ${practicalForm?.session || practicalForm?.examYear || '—'} • ${practicalForm?.semester || '—'} (${practicalForm?.subjectType || '—'})`;
   const paperLabel = assignment ? assignment.paperName : practicalForm?.paperName || 'Practical Paper';
 
   // Save to Database (Dirty-Only Incremental Auto-Save & Manual with Sequence + Retry Safety)

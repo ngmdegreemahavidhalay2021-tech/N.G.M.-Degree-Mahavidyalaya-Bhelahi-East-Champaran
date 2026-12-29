@@ -150,12 +150,12 @@ export function generateExportRecords(
         if (!matchesRoll && !matchesName) return;
       }
 
-      const rowSession = form.session || form.examYear || '2025-29';
-      const rowSemester = form.semester || 'Semester 2';
+      const rowSession = form.session || form.examYear || '';
+      const rowSemester = form.semester || '';
       const rowDept = deptObj?.name || form.departmentName || form.departmentId;
       const rowIncharge = form.inchargeName || 'Subject Incharge';
       const rowSubjType = form.subjectType || 'MJC';
-      const rowPaper = form.paperName || form.examName || 'MJ5';
+      const rowPaper = form.paperName || form.examName || rowSubjType;
       const rowSubjCode =
         form.subjectAssignments?.find((a) => a.subjectName.trim().toUpperCase() === candidateSubject)?.subjectCode ||
         form.subjectCode ||
@@ -465,7 +465,7 @@ export function exportSingleFormExcel(
       sanitizeSpreadsheetCell(String(enr.fatherName || '-')),
       sanitizeSpreadsheetCell(candidateSubject),
       sanitizeSpreadsheetCell(form.course || 'B.A./B.Sc.'),
-      sanitizeSpreadsheetCell(form.semester || 'Semester 2'),
+      sanitizeSpreadsheetCell(form.semester || '-'),
       sanitizeSpreadsheetCell(enr.section || form.section || '-'),
       status,
       form.maxMarks,
@@ -477,11 +477,25 @@ export function exportSingleFormExcel(
   });
 
   const displaySubject = normTarget || form.subjectName || 'PRACTICAL';
+  const cleanCat = String(form.subjectType || 'MJC').trim().toUpperCase();
+  const rawPaper = String(form.paperName || '').trim().replace(/\s+/g, ' ').toUpperCase();
+  const paperLabel = rawPaper
+    ? rawPaper.includes(cleanCat)
+      ? rawPaper
+      : `${cleanCat} ${rawPaper}`
+    : cleanCat;
+
+  const titleHasPaper =
+    rawPaper && String(form.title || '').toUpperCase().includes(rawPaper);
+  const sheetTitle = titleHasPaper
+    ? `PRACTICAL EXAMINATION MARKSHEET - ${form.title}`
+    : `PRACTICAL EXAMINATION MARKSHEET - ${form.title} (${paperLabel})`;
+
   const ws = XLSX.utils.aoa_to_sheet([
     [institutionName.toUpperCase()],
-    [`PRACTICAL EXAMINATION MARKSHEET - ${form.title}`],
+    [sheetTitle],
     [
-      `Subject: ${displaySubject} | Incharge: ${form.inchargeName || 'Incharge'} | Date: ${form.examDate || 'Current'} | Max Marks: ${form.maxMarks} | Min Pass Marks: ${minPass}`,
+      `Paper: ${paperLabel} | Subject: ${displaySubject} | Incharge: ${form.inchargeName || 'Incharge'} | Date: ${form.examDate || 'Current'} | Max Marks: ${form.maxMarks} | Min Pass Marks: ${minPass}`,
     ],
     [],
     headers,
@@ -506,11 +520,14 @@ export function exportSingleFormExcel(
   ];
 
   const wb = XLSX.utils.book_new();
-  const safeSheetName = (displaySubject || 'Marksheet').slice(0, 31).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeSheetName = `${displaySubject}_${paperLabel}`
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 31);
   XLSX.utils.book_append_sheet(wb, ws, safeSheetName);
+  const safePaperFile = paperLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
   XLSX.writeFile(
     wb,
-    `${displaySubject}_Practical_Marks_${new Date().toISOString().slice(0, 10)}.xlsx`
+    `${displaySubject}_${safePaperFile}_Practical_Marks_${new Date().toISOString().slice(0, 10)}.xlsx`
   );
 }
 

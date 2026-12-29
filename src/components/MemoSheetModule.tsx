@@ -124,17 +124,6 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
         if (subjTypeList.length > 0) {
           setSubjectTypes(subjTypeList.filter((t) => t.isActive !== false));
         }
-
-        if (activeSessions.length > 0) {
-          const pref = activeSessions.find((s) => s.sessionName === '2025-29') || activeSessions[0];
-          setSelectedSession(pref.sessionName);
-        }
-        if (activeSemesters.length > 0) {
-          const prefSem =
-            activeSemesters.find((s) => s.semesterName === 'Semester 2' || s.order === 2) ||
-            activeSemesters[0];
-          setSelectedSemester(prefSem.semesterName);
-        }
       } catch (err) {
         console.error('Failed to load academic masters for Memo Sheet:', err);
       } finally {
@@ -149,7 +138,13 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
 
   // Load available (Subject, Paper) items backed strictly by created Practical Forms
   useEffect(() => {
-    if (!selectedSession || !selectedSemester || !selectedCategory) return;
+    if (!selectedSession || !selectedSemester || !selectedCategory) {
+      setAvailableSubjects([]);
+      setSelectedKey('');
+      setBatchSelectedKeys([]);
+      setRollNumbers([]);
+      return;
+    }
     let mounted = true;
 
     const loadSubjects = async () => {
@@ -813,7 +808,7 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
                     onChange={(e) => setSelectedSession(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-blue-500"
                   >
-                    <option value="">Select Session</option>
+                    <option value="">-- Choose Session --</option>
                     {sessions.map((s) => (
                       <option key={s.id} value={s.sessionName}>
                         {s.sessionName}
@@ -831,7 +826,7 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
                     onChange={(e) => setSelectedSemester(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-blue-500"
                   >
-                    <option value="">Select Semester</option>
+                    <option value="">-- Choose Semester --</option>
                     {semesters.map((s) => (
                       <option key={s.id} value={s.semesterName}>
                         {s.semesterName}

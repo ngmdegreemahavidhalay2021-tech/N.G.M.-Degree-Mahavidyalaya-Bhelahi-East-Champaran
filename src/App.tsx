@@ -3,49 +3,40 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   GraduationCap,
-  ShieldCheck,
-  Building2,
-  BookOpen,
   FileEdit,
-  Users,
-  Award,
+  ClipboardList,
+  CheckSquare,
   Link2,
   FileSpreadsheet,
   BarChart3,
-  History,
-  Settings,
-  Sparkles,
   KeyRound,
-  ArrowRight,
   LogOut,
-  HelpCircle,
-  CheckCircle,
   Menu,
+  Sparkles,
+  ArrowRight,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { Sidebar, SidebarModuleKey } from './components/Sidebar';
-import { DepartmentModule } from './components/DepartmentModule';
-import { SubjectModule } from './components/SubjectModule';
-import { FormBuilderModule } from './components/FormBuilderModule';
-import { StudentModule } from './components/StudentModule';
-import { MarksModule } from './components/MarksModule';
 import { LinkManagementModule } from './components/LinkManagementModule';
 import { PublicPracticalForm } from './components/PublicPracticalForm';
 import { AdminLoginModal } from './components/AdminLoginModal';
 import { BootstrapSetupModal } from './components/BootstrapSetupModal';
 import { PasswordRecoveryModal } from './components/PasswordRecoveryModal';
 import { PortalLoginPage } from './components/PortalLoginPage';
-import { AcademicSessionModule } from './components/AcademicSessionModule';
-import { SemesterModule } from './components/SemesterModule';
-import { ReportsAndDataModule, ReportsDataTab } from './components/ReportsAndDataModule';
+import { ReportsAndDataModule, ExportHubTab } from './components/ReportsAndDataModule';
 import { SettingsModule, SettingsTab } from './components/SettingsModule';
-import { MajorSubjectConfigModule } from './components/MajorSubjectConfigModule';
-import { SubjectUpdateAdminModule } from './components/SubjectUpdateAdminModule';
-import { NepStudentManagerModule } from './components/NepStudentManagerModule';
-import { CiaMarksAdminModule } from './components/CiaMarksAdminModule';
+import { AnalyticsModule } from './components/AnalyticsModule';
+import {
+  PracticalWorkspace,
+  PracticalWorkspaceTab,
+  SubjectUpdateWorkspace,
+  SubjectUpdateWorkspaceTab,
+  CiaMarksWorkspace,
+  CiaWorkspaceTab,
+} from './components/SectionWorkspaces';
 import { PublicSubjectUpdateForm } from './components/PublicSubjectUpdateForm';
 import { PublicCiaMarksForm } from './components/PublicCiaMarksForm';
 import {
@@ -61,16 +52,14 @@ import {
   Student,
   AdminProfile,
   SystemBootstrapStatus,
-  CollegeStats,
   AppearanceSettings,
+  AppearanceMode,
 } from './types';
 import {
   getDepartments,
   getSubjects,
   getPracticalForms,
   getStudents,
-  getCollegeStats,
-  invalidateCollegeStatsCache,
   seedInitialCollegeData,
   logActivity,
   getAppearanceSettings,
@@ -85,35 +74,25 @@ import {
   setPortalThemeMode,
   usePortalTheme,
 } from './lib/themeManager';
-import { AppearanceMode } from './types';
 
 export default function App() {
-  // Navigation & View State
+  // Navigation & View State (flat, unconfusing 8-item sidebar)
   const [activeModule, setActiveModule] = useState<SidebarModuleKey>('overview');
-  const [formBuilderTab, setFormBuilderTab] = useState<'forms' | 'links'>('forms');
-  const [reportsDataTab, setReportsDataTab] = useState<ReportsDataTab>('analytics');
+  const [practicalTab, setPracticalTab] = useState<PracticalWorkspaceTab>('forms');
+  const [subjectUpdateTab, setSubjectUpdateTab] = useState<SubjectUpdateWorkspaceTab>('forms');
+  const [ciaTab, setCiaTab] = useState<CiaWorkspaceTab>('forms');
+  const [exportTab, setExportTab] = useState<ExportHubTab>('marks-file');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
-  const [settingsAccountTab, setSettingsAccountTab] = useState<'profile' | 'password'>('profile');
   const [selectedFormForMarks, setSelectedFormForMarks] = useState<string | undefined>();
   const [publicFormToken, setPublicFormToken] = useState<string | null>(null);
   const [publicPortalMode, setPublicPortalMode] = useState<'practical' | 'subject-update' | 'cia'>('practical');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
-  // College Data Models
+  // Lightweight College Data Models (avoid heavy full-collection reads on mount)
   const [departments, setDepartments] = useState<Department[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [forms, setForms] = useState<PracticalForm[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
-  const [stats, setStats] = useState<CollegeStats>({
-    totalDepartments: 0,
-    totalSubjects: 0,
-    totalPracticalForms: 0,
-    totalStudents: 0,
-    totalMarksSubmitted: 0,
-    pendingMarksEntries: 0,
-    activeFormLinks: 0,
-    closedForms: 0,
-  });
 
   // Auth & Bootstrap
   const [bootstrapStatus, setBootstrapStatus] = useState<SystemBootstrapStatus | null>(null);
@@ -129,9 +108,8 @@ export default function App() {
     selectedTheme: 'blue',
   }));
 
-  const activePortalScope =
-    publicFormToken ? 'staff' : detectPortalScopeFromUrl();
-  const { mode: scopedThemeMode, setMode: setScopedThemeMode } = usePortalTheme(activePortalScope);
+  const activePortalScope = publicFormToken ? 'staff' : detectPortalScopeFromUrl();
+  const { mode: scopedThemeMode } = usePortalTheme(activePortalScope);
 
   // Modals
   const [showLoginModal, setShowLoginModal] = useState(false);
@@ -141,14 +119,11 @@ export default function App() {
 
   // Apply Appearance Theme & Typography to Document (Strictly Scoped per Portal)
   const applyAppearance = (settings: AppearanceSettings, targetScope: 'admin' | 'staff' = activePortalScope) => {
-    // 1. Dark / Light / System Default strictly scoped to active portal
     if (targetScope === 'admin') {
       applyPortalThemeToDom('admin', getPortalThemeMode('admin'));
     } else {
       applyPortalThemeToDom('staff', getPortalThemeMode('staff'));
     }
-
-    // 2. Font Family
     const FONT_MAP: Record<string, string> = {
       Inter: 'Inter, system-ui, sans-serif',
       Roboto: 'Roboto, sans-serif',
@@ -158,17 +133,8 @@ export default function App() {
       Arial: 'Arial, sans-serif',
       'System Default': 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif',
     };
-    const targetFont = FONT_MAP[settings.selectedFont] || 'Inter, system-ui, sans-serif';
-    document.body.style.fontFamily = targetFont;
-
-    // 3. Theme Attribute
+    document.body.style.fontFamily = FONT_MAP[settings.selectedFont] || 'Inter, system-ui, sans-serif';
     document.documentElement.setAttribute('data-theme', settings.selectedTheme || 'blue');
-  };
-
-  const handleAppearanceChanged = (newSettings: AppearanceSettings) => {
-    setPortalThemeMode('admin', newSettings.appearanceMode);
-    setAppearanceSettings(newSettings);
-    applyAppearance(newSettings, 'admin');
   };
 
   const handleAdminThemeModeChange = (nextMode: AppearanceMode) => {
@@ -179,7 +145,6 @@ export default function App() {
     }));
   };
 
-  // Keep Admin UI theme mode synchronized with scopedThemeMode when in Admin Portal
   useEffect(() => {
     if (activePortalScope === 'admin') {
       setAppearanceSettings((prev) =>
@@ -188,7 +153,7 @@ export default function App() {
     }
   }, [activePortalScope, scopedThemeMode]);
 
-  // Read URL query params on boot
+  // Read URL query params on boot (Preserves all public incharge/examiner links identically)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const token = params.get('token') || params.get('key');
@@ -203,7 +168,6 @@ export default function App() {
       }
       setPublicFormToken(token);
     }
-
     initSystem(Boolean(token));
   }, []);
 
@@ -221,64 +185,15 @@ export default function App() {
     return () => window.removeEventListener('ngm-admin-session-expired', handleSessionExpired);
   }, []);
 
-  const lastStatsLoadedAtRef = React.useRef<number>(0);
-
-  // Lightweight live sync for practicalForms metadata only (small collection; avoids heavy full-collection listeners)
+  // Lightweight real-time sync strictly for practicalForms metadata only (~20 docs)
   useEffect(() => {
     if (!admin || publicFormToken) return;
-
-    const onSubError = (err: any) => {
-      console.warn('Firestore real-time listener notice:', err?.message || err);
-    };
-
-    let prevFormsSnapshot: PracticalForm[] | null = null;
-    const countFormMetrics = (list: PracticalForm[]) => {
-      let activeLinks = 0;
-      let closedForms = 0;
-      let totalEnrolled = 0;
-      list.forEach((f) => {
-        if (f.status === 'closed') closedForms++;
-        else if (f.isActive !== false && f.status !== 'draft') activeLinks++;
-        totalEnrolled += Number(f.studentCount || 0);
-      });
-      return { total: list.length, activeLinks, closedForms, totalEnrolled };
-    };
-
-    const unsubForms = subscribeToPracticalForms((liveForms) => {
-      setForms(liveForms);
-      const prevSnapshot = prevFormsSnapshot;
-      prevFormsSnapshot = liveForms;
-      // Initial snapshot mirrors loadCollegeDatabase(); only apply deltas on subsequent live changes
-      if (!prevSnapshot) return;
-
-      const prevM = countFormMetrics(prevSnapshot);
-      const nextM = countFormMetrics(liveForms);
-      setStats((prev) => ({
-        ...prev,
-        totalPracticalForms: liveForms.length,
-        activeFormLinks: Math.max(0, prev.activeFormLinks + (nextM.activeLinks - prevM.activeLinks)),
-        closedForms: Math.max(0, prev.closedForms + (nextM.closedForms - prevM.closedForms)),
-        pendingMarksEntries:
-          liveForms.length === 0
-            ? 0
-            : Math.max(0, prev.pendingMarksEntries + (nextM.totalEnrolled - prevM.totalEnrolled)),
-      }));
-    }, onSubError);
-
-    return () => {
-      unsubForms();
-    };
+    const unsubForms = subscribeToPracticalForms(
+      (liveForms) => setForms(liveForms),
+      (err) => console.warn('Forms listener notice:', err?.message || err)
+    );
+    return () => unsubForms();
   }, [admin, publicFormToken]);
-
-  // Refresh overview statistics gracefully when returning to Dashboard Overview after > 45s
-  useEffect(() => {
-    if (!admin || publicFormToken) return;
-    if (activeModule !== 'overview') return;
-    const now = Date.now();
-    if (lastStatsLoadedAtRef.current > 0 && now - lastStatsLoadedAtRef.current > 45000) {
-      loadCollegeDatabase({ statsOnly: true, forceStatsRefresh: true });
-    }
-  }, [activeModule, admin, publicFormToken]);
 
   const initSystem = async (isStaffRoute = detectPortalScopeFromUrl() === 'staff') => {
     try {
@@ -311,12 +226,10 @@ export default function App() {
           setAppearanceSettings(syncedSettings);
           applyAppearance(syncedSettings, 'admin');
         } else {
-          // On Staff Portal routes, preserve independent Staff theme preference and never apply Admin theme mode
           applyPortalThemeToDom('staff', getPortalThemeMode('staff'));
         }
       }
 
-      // Check saved session (via memory/localStorage token or HttpOnly cookie)
       const savedToken = getAdminSessionToken();
       if (savedToken) {
         try {
@@ -345,76 +258,19 @@ export default function App() {
     }
   };
 
-  const loadCollegeDatabase = async (options?: {
-    statsOnly?: boolean;
-    forceStatsRefresh?: boolean;
-  }) => {
+  // Minimal-read loader: only small metadata collections (~30 docs total instead of ~3,700)
+  const loadCollegeDatabase = async () => {
     try {
-      if (options?.statsOnly) {
-        invalidateCollegeStatsCache();
-        const stt = await getCollegeStats({
-          departments,
-          subjects,
-          practicalForms: forms,
-          students,
-          forceRefresh: true,
-        }).catch((err) => {
-          console.warn('Stats fetch warning:', err);
-          return null;
-        });
-        if (stt) {
-          lastStatsLoadedAtRef.current = Date.now();
-          setStats(stt);
-        }
-        return;
-      }
-
       const [d, s, f, st] = await Promise.all([
-        getDepartments().catch((err) => {
-          console.warn('Departments fetch warning:', err);
-          return [];
-        }),
-        getSubjects().catch((err) => {
-          console.warn('Subjects fetch warning:', err);
-          return [];
-        }),
-        getPracticalForms().catch((err) => {
-          console.warn('Practical forms fetch warning:', err);
-          return [];
-        }),
-        getStudents().catch((err) => {
-          console.warn('Students fetch warning:', err);
-          return [];
-        }),
+        getDepartments().catch(() => []),
+        getSubjects().catch(() => []),
+        getPracticalForms().catch(() => []),
+        getStudents().catch(() => []),
       ]);
-
-      const nextDepts = d || [];
-      const nextSubjs = s || [];
-      const nextForms = f || [];
-      const nextStudents = st || [];
-
-      setDepartments(nextDepts);
-      setSubjects(nextSubjs);
-      setForms(nextForms);
-      setStudents(nextStudents);
-
-      if (options?.forceStatsRefresh) {
-        invalidateCollegeStatsCache();
-      }
-      const stt = await getCollegeStats({
-        departments: nextDepts,
-        subjects: nextSubjs,
-        practicalForms: nextForms,
-        students: nextStudents,
-        forceRefresh: options?.forceStatsRefresh ?? true,
-      }).catch((err) => {
-        console.warn('Stats fetch warning:', err);
-        return null;
-      });
-      if (stt) {
-        lastStatsLoadedAtRef.current = Date.now();
-        setStats(stt);
-      }
+      setDepartments(d || []);
+      setSubjects(s || []);
+      setForms(f || []);
+      setStudents(st || []);
     } catch (err) {
       console.warn('Could not load college database collections:', err);
     }
@@ -437,7 +293,6 @@ export default function App() {
     }
   };
 
-  // Auth Handlers
   const handleLoginSuccess = (adminProfile: AdminProfile, sessionToken: string) => {
     setAdminSessionToken(sessionToken);
     setAdmin(adminProfile);
@@ -464,26 +319,35 @@ export default function App() {
     setAdmin(null);
   };
 
-  // Loading screen with institutional seal
+  // Zero-read Dashboard KPIs computed directly from loaded practicalForms
+  const dashboardCounts = useMemo(() => {
+    const enrolledTotal = forms.reduce((sum, f) => sum + Number(f.studentCount || 0), 0);
+    const sessionsSet = new Set(
+      forms.map((f) => (f.session || f.examYear || '').trim()).filter(Boolean)
+    );
+    return {
+      departments: departments.length,
+      subjects: subjects.length,
+      practicalForms: forms.length,
+      enrolledCandidates: enrolledTotal,
+      activeSessions: sessionsSet.size,
+    };
+  }, [departments, subjects, forms]);
+
+  // Loading screen
   if (loading) {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-6 text-slate-200">
-        <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-cyan-400 p-0.5 shadow-2xl shadow-blue-500/30 mb-5 animate-pulse">
-          <div className="w-full h-full bg-slate-950 rounded-[14px] flex items-center justify-center">
-            <GraduationCap className="w-7 h-7 text-blue-400" />
-          </div>
+        <div className="w-12 h-12 rounded-2xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center mb-4 animate-pulse">
+          <GraduationCap className="w-6 h-6 text-blue-400" />
         </div>
         <h2 className="text-base font-bold text-white tracking-tight">{collegeName}</h2>
-        <p className="text-xs text-blue-400 font-medium mt-1">Practical Examination Marks Administration ERP</p>
-        <div className="mt-6 flex items-center gap-2.5 text-xs text-slate-400">
-          <div className="w-4 h-4 border-2 border-blue-500/30 border-t-blue-500 rounded-full animate-spin" />
-          <span>Loading Examination Portal...</span>
-        </div>
+        <p className="text-xs text-slate-400 mt-1">Loading Examination Portal...</p>
       </div>
     );
   }
 
-  // Public Teacher / Examiner / Major Incharge Routes
+  // Public Teacher / Examiner / Major Incharge Routes (100% unchanged)
   if (publicFormToken) {
     const exitPublic = () => {
       setPublicFormToken(null);
@@ -517,8 +381,7 @@ export default function App() {
     );
   }
 
-  // UN-AUTHENTICATED PORTAL ACCESS GATE
-  // Portal link must open login first; never allow unauthenticated users to view the Dashboard
+  // Unauthenticated Portal Access Gate
   if (!admin) {
     return (
       <>
@@ -551,9 +414,7 @@ export default function App() {
         {showRecoveryModal && (
           <PasswordRecoveryModal
             onClose={() => setShowRecoveryModal(false)}
-            onSuccess={() => {
-              setShowRecoveryModal(false);
-            }}
+            onSuccess={() => setShowRecoveryModal(false)}
           />
         )}
       </>
@@ -562,27 +423,13 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex antialiased">
-      {/* Simplified Collapsible Sidebar */}
+      {/* Simple Flat Sidebar */}
       <Sidebar
         activeModule={activeModule}
         onSelectModule={(key) => {
-          if (key === 'builder') {
-            setFormBuilderTab('forms');
-          } else if (key === 'settings') {
-            setSettingsTab('general');
-          } else if (key === 'appearance-settings') {
-            setSettingsTab('customization');
-          } else if (key === 'incharges') {
-            setSettingsTab('incharges');
-          } else if (key === 'logs') {
-            setSettingsTab('logs');
-          } else if (key === 'profile') {
-            setSettingsAccountTab('profile');
-            setSettingsTab('account');
-          } else if (key === 'change-password') {
-            setSettingsAccountTab('password');
-            setSettingsTab('account');
-          }
+          if (key === 'practical') setPracticalTab('forms');
+          if (key === 'subject-update') setSubjectUpdateTab('forms');
+          if (key === 'cia-marks') setCiaTab('forms');
           setActiveModule(key);
         }}
         collegeName={collegeName}
@@ -594,8 +441,8 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
-        {/* Top Navbar */}
-        <header className="sticky top-0 z-20 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-4 sm:px-6 py-3.5 flex items-center justify-between">
+        {/* Clean Top Navbar */}
+        <header className="sticky top-0 z-20 bg-slate-900/90 backdrop-blur-md border-b border-slate-800 px-4 sm:px-6 py-3 flex items-center justify-between">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -608,20 +455,17 @@ export default function App() {
             <span className="font-bold text-slate-100 text-sm sm:text-base truncate">
               {collegeName}
             </span>
-            <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20">
-              Practical Examination Marks ERP
-            </span>
           </div>
 
           <div className="flex items-center gap-3">
             {admin ? (
-              <div className="flex items-center gap-2 pl-2 border-l border-slate-800">
-                <span className="text-xs text-slate-300 font-semibold font-mono hidden md:inline">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-300 font-semibold font-mono hidden sm:inline">
                   {admin.username}
                 </span>
                 <button
                   onClick={handleLogout}
-                  className="p-1.5 text-slate-400 hover:text-rose-400 rounded-lg transition-colors"
+                  className="p-1.5 text-slate-400 hover:text-rose-400 rounded-lg transition-colors cursor-pointer"
                   title="Logout"
                 >
                   <LogOut className="w-4 h-4" />
@@ -630,7 +474,7 @@ export default function App() {
             ) : (
               <button
                 onClick={() => setShowLoginModal(true)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white shadow-md shadow-blue-600/30 transition-all"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white transition-all"
               >
                 <KeyRound className="w-3.5 h-3.5" />
                 <span>Admin Login</span>
@@ -640,42 +484,36 @@ export default function App() {
         </header>
 
         {/* Content Body */}
-        <main className="flex-1 p-6 space-y-6 max-w-7xl w-full mx-auto">
-
-          {/* MODULE 1: DASHBOARD OVERVIEW */}
+        <main className="flex-1 p-5 sm:p-6 max-w-7xl w-full mx-auto">
+          {/* 1. DASHBOARD */}
           {activeModule === 'overview' && (
             <div className="space-y-6">
-              {/* College Hero Card */}
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-xl flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
                 <div>
-                  <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20 mb-2">
-                    <GraduationCap className="w-3.5 h-3.5" />
-                    <span>College Examination Management ERP</span>
-                  </div>
-                  <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-100">
-                    {collegeName}
-                  </h2>
-                  <p className="text-xs sm:text-sm text-slate-400 mt-1 max-w-2xl leading-relaxed">
-                    Centralized platform for unlimited departments, subjects, practical examination form builders, verified student rosters, and teacher evaluation links.
+                  <h2 className="text-xl sm:text-2xl font-bold text-slate-100">{collegeName}</h2>
+                  <p className="text-xs sm:text-sm text-slate-400 mt-1">
+                    Manage Practical, Subject Update, CIA Marks, Links, Exports, and Completion Analytics from one simple panel.
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">
                   <button
+                    type="button"
                     onClick={() => {
-                      setFormBuilderTab('forms');
-                      setActiveModule('builder');
+                      setPracticalTab('forms');
+                      setActiveModule('practical');
                     }}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/25 transition-all"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer"
                   >
                     <FileEdit className="w-4 h-4" />
-                    <span>Build Practical Form</span>
+                    <span>Open Practical</span>
                   </button>
 
                   {departments.length === 0 && (
                     <button
+                      type="button"
                       onClick={handleSeedDemoData}
-                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 transition-all"
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 transition-colors cursor-pointer"
                     >
                       <Sparkles className="w-4 h-4 text-emerald-400" />
                       <span>Seed Sample Architecture</span>
@@ -684,202 +522,167 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 8 Statistics Cards (from Section 3) */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                <div
-                  onClick={() => setActiveModule('departments')}
-                  className="p-4 bg-slate-900 border border-slate-800 hover:border-blue-500/40 rounded-2xl shadow-sm cursor-pointer transition-colors"
-                >
-                  <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block">
-                    Total Departments
+              {/* 4 Clean Zero-Read Summary Metrics */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="p-4 bg-slate-900 border border-slate-800 rounded-2xl">
+                  <span className="text-xs text-slate-400 font-medium block">Departments</span>
+                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-100 mt-1">
+                    {dashboardCounts.departments}
+                  </p>
+                  <span className="text-xs text-slate-500 mt-0.5 block">
+                    {dashboardCounts.subjects} subjects
                   </span>
-                  <p className="text-2xl font-bold text-slate-100 mt-1">{departments.length}</p>
-                  <span className="text-[11px] text-blue-400 mt-0.5 block">View faculty depts</span>
                 </div>
 
-                <div
-                  onClick={() => setActiveModule('subjects')}
-                  className="p-4 bg-slate-900 border border-slate-800 hover:border-blue-500/40 rounded-2xl shadow-sm cursor-pointer transition-colors"
-                >
-                  <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block">
-                    Total Subjects
+                <div className="p-4 bg-slate-900 border border-slate-800 rounded-2xl">
+                  <span className="text-xs text-slate-400 font-medium block">Practical Forms</span>
+                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-100 mt-1">
+                    {dashboardCounts.practicalForms}
+                  </p>
+                  <span className="text-xs text-slate-500 mt-0.5 block">
+                    {dashboardCounts.activeSessions} session(s)
                   </span>
-                  <p className="text-2xl font-bold text-slate-100 mt-1">{subjects.length}</p>
-                  <span className="text-[11px] text-blue-400 mt-0.5 block">Curriculum subjects</span>
                 </div>
 
-                <div
-                  onClick={() => setActiveModule('builder')}
-                  className="p-4 bg-slate-900 border border-slate-800 hover:border-blue-500/40 rounded-2xl shadow-sm cursor-pointer transition-colors"
-                >
-                  <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block">
-                    Total Practical Forms & Papers
-                  </span>
-                  <p className="text-2xl font-bold text-slate-100 mt-1">{stats.totalPracticalForms}</p>
-                  <span className="text-[11px] text-blue-400 mt-0.5 block">Examination forms & papers</span>
+                <div className="p-4 bg-slate-900 border border-slate-800 rounded-2xl">
+                  <span className="text-xs text-slate-400 font-medium block">Allotted Entries</span>
+                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-100 mt-1">
+                    {dashboardCounts.enrolledCandidates.toLocaleString()}
+                  </p>
+                  <span className="text-xs text-slate-500 mt-0.5 block">Across practical forms</span>
                 </div>
 
-                <div
-                  onClick={() => setActiveModule('students')}
-                  className="p-4 bg-slate-900 border border-slate-800 hover:border-blue-500/40 rounded-2xl shadow-sm cursor-pointer transition-colors"
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('analytics')}
+                  className="p-4 bg-slate-900 border border-slate-800 hover:border-blue-500/50 rounded-2xl text-left transition-colors cursor-pointer"
                 >
-                  <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block">
-                    Total Students
+                  <span className="text-xs text-blue-400 font-medium block">Completion Check</span>
+                  <p className="text-sm font-bold text-slate-100 mt-2 inline-flex items-center gap-1.5">
+                    <span>Open Analytics</span>
+                    <ArrowRight className="w-4 h-4 text-blue-400" />
+                  </p>
+                  <span className="text-xs text-slate-500 mt-0.5 block">
+                    Department &amp; subject-wise
                   </span>
-                  <p className="text-2xl font-bold text-slate-100 mt-1">{stats.totalStudents}</p>
-                  <span className="text-[11px] text-blue-400 mt-0.5 block">Permanent student IDs</span>
-                </div>
-
-                <div
-                  onClick={() => setActiveModule('marks')}
-                  className="p-4 bg-slate-900 border border-slate-800 hover:border-emerald-500/40 rounded-2xl shadow-sm cursor-pointer transition-colors"
-                >
-                  <span className="text-xs font-semibold text-emerald-400 uppercase tracking-wider block">
-                    Marks Submitted
-                  </span>
-                  <p className="text-2xl font-bold text-emerald-300 mt-1">{stats.totalMarksSubmitted}</p>
-                  <span className="text-[11px] text-slate-500 mt-0.5 block">Evaluated candidates</span>
-                </div>
-
-                <div
-                  onClick={() => setActiveModule('marks')}
-                  className="p-4 bg-slate-900 border border-slate-800 hover:border-amber-500/40 rounded-2xl shadow-sm cursor-pointer transition-colors"
-                >
-                  <span className="text-xs font-semibold text-amber-400 uppercase tracking-wider block">
-                    Pending Marks Entries
-                  </span>
-                  <p className="text-2xl font-bold text-amber-300 mt-1">{stats.pendingMarksEntries}</p>
-                  <span className="text-[11px] text-slate-500 mt-0.5 block">Awaiting evaluation</span>
-                </div>
-
-                <div
-                  onClick={() => {
-                    setFormBuilderTab('links');
-                    setActiveModule('builder');
-                  }}
-                  className="p-4 bg-slate-900 border border-slate-800 hover:border-cyan-500/40 rounded-2xl shadow-sm cursor-pointer transition-colors"
-                >
-                  <span className="text-xs font-semibold text-cyan-400 uppercase tracking-wider block">
-                    Active Form Links
-                  </span>
-                  <p className="text-2xl font-bold text-cyan-300 mt-1">{stats.activeFormLinks}</p>
-                  <span className="text-[11px] text-slate-500 mt-0.5 block">Public tokens live</span>
-                </div>
-
-                <div
-                  onClick={() => setActiveModule('builder')}
-                  className="p-4 bg-slate-900 border border-slate-800 hover:border-rose-500/40 rounded-2xl shadow-sm cursor-pointer transition-colors"
-                >
-                  <span className="text-xs font-semibold text-rose-400 uppercase tracking-wider block">
-                    Closed Forms
-                  </span>
-                  <p className="text-2xl font-bold text-rose-300 mt-1">{stats.closedForms}</p>
-                  <span className="text-[11px] text-slate-500 mt-0.5 block">Locked archives</span>
-                </div>
+                </button>
               </div>
 
-              {/* Quick Actions Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                <div
+              {/* 6 Primary Workspace Cards matching Sidebar */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <button
+                  type="button"
                   onClick={() => {
-                    setFormBuilderTab('forms');
-                    setActiveModule('builder');
+                    setPracticalTab('forms');
+                    setActiveModule('practical');
                   }}
-                  className="p-5 bg-slate-900 border border-slate-800 hover:border-blue-500/50 rounded-2xl shadow-md cursor-pointer transition-all space-y-2 group"
+                  className="p-5 bg-slate-900 border border-slate-800 hover:border-blue-500/50 rounded-2xl text-left transition-colors space-y-2 cursor-pointer"
                 >
-                  <div className="p-2.5 rounded-xl bg-blue-500/10 text-blue-400 w-fit">
-                    <FileEdit className="w-5 h-5" />
-                  </div>
-                  <h3 className="font-bold text-slate-100 text-sm group-hover:text-blue-300 transition-colors">
-                    Build New Practical Examination
-                  </h3>
+                  <FileEdit className="w-5 h-5 text-blue-400" />
+                  <h3 className="font-bold text-slate-100 text-sm">Practical</h3>
                   <p className="text-xs text-slate-400">
-                    Create Google Forms-style practical evaluation forms with isolated access tokens.
+                    Create practical forms, upload students, enter marks, and manage departments &amp; subjects.
                   </p>
-                </div>
+                </button>
 
-                <div
+                <button
+                  type="button"
                   onClick={() => {
-                    setReportsDataTab('export');
-                    setActiveModule('reports-data');
+                    setSubjectUpdateTab('forms');
+                    setActiveModule('subject-update');
                   }}
-                  className="p-5 bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-2xl shadow-md cursor-pointer transition-all space-y-2 group"
+                  className="p-5 bg-slate-900 border border-slate-800 hover:border-indigo-500/50 rounded-2xl text-left transition-colors space-y-2 cursor-pointer"
                 >
-                  <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-400 w-fit">
-                    <FileSpreadsheet className="w-5 h-5" />
-                  </div>
-                  <h3 className="font-bold text-slate-100 text-sm group-hover:text-emerald-300 transition-colors">
-                    Advanced College Export Center
-                  </h3>
+                  <ClipboardList className="w-5 h-5 text-indigo-400" />
+                  <h3 className="font-bold text-slate-100 text-sm">Subject Update</h3>
                   <p className="text-xs text-slate-400">
-                    Export entire college marks, multi-sheet workbooks, or department ZIP archives.
+                    Create subject update forms, add students, and manage eligible subject rules.
                   </p>
-                </div>
+                </button>
 
-                <div
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCiaTab('forms');
+                    setActiveModule('cia-marks');
+                  }}
+                  className="p-5 bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-2xl text-left transition-colors space-y-2 cursor-pointer"
+                >
+                  <CheckSquare className="w-5 h-5 text-emerald-400" />
+                  <h3 className="font-bold text-slate-100 text-sm">CIA Marks</h3>
+                  <p className="text-xs text-slate-400">
+                    Create CIA forms, enter marks, manage students, and assign major incharges.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setActiveModule('links')}
-                  className="p-5 bg-slate-900 border border-slate-800 hover:border-cyan-500/50 rounded-2xl shadow-md cursor-pointer transition-all space-y-2 group"
+                  className="p-5 bg-slate-900 border border-slate-800 hover:border-cyan-500/50 rounded-2xl text-left transition-colors space-y-2 cursor-pointer"
                 >
-                  <div className="p-2.5 rounded-xl bg-cyan-500/10 text-cyan-400 w-fit">
-                    <Link2 className="w-5 h-5" />
-                  </div>
-                  <h3 className="font-bold text-slate-100 text-sm group-hover:text-cyan-300 transition-colors">
-                    Form Link Management
-                  </h3>
+                  <Link2 className="w-5 h-5 text-cyan-400" />
+                  <h3 className="font-bold text-slate-100 text-sm">Links</h3>
                   <p className="text-xs text-slate-400">
-                    Shareable public subject URLs for external examiners (no login needed).
+                    Copy and share WhatsApp-ready subject links for Practical, Subject Update, and CIA Marks.
                   </p>
-                </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExportTab('marks-file');
+                    setActiveModule('export');
+                  }}
+                  className="p-5 bg-slate-900 border border-slate-800 hover:border-emerald-500/50 rounded-2xl text-left transition-colors space-y-2 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-5 h-5 text-emerald-400" />
+                  <h3 className="font-bold text-slate-100 text-sm">Export</h3>
+                  <p className="text-xs text-slate-400">
+                    Generate paper-wise Marks File, Memo Sheets, or full Excel / ZIP exports.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveModule('analytics')}
+                  className="p-5 bg-slate-900 border border-slate-800 hover:border-amber-500/50 rounded-2xl text-left transition-colors space-y-2 cursor-pointer"
+                >
+                  <BarChart3 className="w-5 h-5 text-amber-400" />
+                  <h3 className="font-bold text-slate-100 text-sm">Analytics</h3>
+                  <p className="text-xs text-slate-400">
+                    Check department-wise and subject-wise completion status for any session and semester.
+                  </p>
+                </button>
               </div>
             </div>
           )}
 
-          {/* ACADEMIC SESSIONS MANAGEMENT */}
-          {activeModule === 'academic-sessions' && <AcademicSessionModule />}
-
-          {/* ACADEMIC SEMESTER MANAGEMENT */}
-          {activeModule === 'semesters' && <SemesterModule />}
-
-          {/* MODULE 2: DEPARTMENT MANAGEMENT */}
-          {activeModule === 'departments' && (
-            <DepartmentModule
+          {/* 2. PRACTICAL WORKSPACE */}
+          {activeModule === 'practical' && (
+            <PracticalWorkspace
+              activeTab={practicalTab}
+              onTabChange={setPracticalTab}
+              forms={forms}
               departments={departments}
               subjects={subjects}
-              forms={forms}
               students={students}
+              admin={admin}
+              selectedFormId={selectedFormForMarks}
+              onSelectFormId={setSelectedFormForMarks}
               onRefresh={loadCollegeDatabase}
-            />
-          )}
-
-          {/* MODULE 3: SUBJECT MANAGEMENT */}
-          {activeModule === 'subjects' && (
-            <SubjectModule
-              subjects={subjects}
-              departments={departments}
-              forms={forms}
-              onRefresh={loadCollegeDatabase}
-              onCreateFormForSubject={(subj) => {
-                setActiveModule('builder');
+              onOpenPublicPreview={(token) => {
+                setPublicPortalMode('practical');
+                setPublicFormToken(token);
               }}
+              onOpenLinks={() => setActiveModule('links')}
             />
           )}
 
-          {/* MAJOR-WISE NEP SUBJECT CONFIGURATION */}
-          {activeModule === 'major-config' && (
-            <MajorSubjectConfigModule departments={departments} />
-          )}
-
-          {/* SEPARATE SUBJECT UPDATE (NEP) STUDENT ROSTER & EXCEL UPLOAD */}
-          {activeModule === 'nep-students' && (
-            <NepStudentManagerModule
-              departments={departments}
-              onGoToSubjectUpdate={() => setActiveModule('subject-update')}
-            />
-          )}
-
-          {/* SEPARATE MAJOR-WISE SUBJECT UPDATE MANAGEMENT */}
+          {/* 3. SUBJECT UPDATE WORKSPACE */}
           {activeModule === 'subject-update' && (
-            <SubjectUpdateAdminModule
+            <SubjectUpdateWorkspace
+              activeTab={subjectUpdateTab}
+              onTabChange={setSubjectUpdateTab}
               departments={departments}
               directoryStudents={students}
               onOpenPublicPreview={(token) => {
@@ -889,9 +692,11 @@ export default function App() {
             />
           )}
 
-          {/* SEPARATE CIA MARKS ENTRY MANAGEMENT */}
+          {/* 4. CIA MARKS WORKSPACE */}
           {activeModule === 'cia-marks' && (
-            <CiaMarksAdminModule
+            <CiaMarksWorkspace
+              activeTab={ciaTab}
+              onTabChange={setCiaTab}
               departments={departments}
               collegeName={collegeName}
               onOpenPublicPreview={(token) => {
@@ -901,53 +706,7 @@ export default function App() {
             />
           )}
 
-          {/* MODULE 4: PRACTICAL FORM BUILDER */}
-          {activeModule === 'builder' && (
-            <FormBuilderModule
-              forms={forms}
-              departments={departments}
-              subjects={subjects}
-              activeTab={formBuilderTab}
-              onTabChange={setFormBuilderTab}
-              onRefresh={loadCollegeDatabase}
-              onOpenMarksView={(form) => {
-                setSelectedFormForMarks(form.id);
-                setActiveModule('marks');
-              }}
-              onOpenStudentEnrollment={(form) => {
-                setSelectedFormForMarks(form.id);
-                setActiveModule('marks');
-              }}
-              onOpenPublicPreview={(token) => setPublicFormToken(token)}
-            />
-          )}
-
-          {/* MODULE 5: STUDENT MANAGEMENT */}
-          {activeModule === 'students' && (
-            <StudentModule
-              students={students}
-              departments={departments}
-              onRefresh={loadCollegeDatabase}
-            />
-          )}
-
-          {/* MODULE 6: MARKS MANAGEMENT */}
-          {activeModule === 'marks' && (
-            <MarksModule
-              forms={forms}
-              departments={departments}
-              selectedFormId={selectedFormForMarks}
-              admin={admin}
-              onRefresh={() => loadCollegeDatabase({ statsOnly: true, forceStatsRefresh: true })}
-              onOpenPublicPreview={(token) => setPublicFormToken(token)}
-              onOpenExaminerLinks={() => {
-                setFormBuilderTab('links');
-                setActiveModule('builder');
-              }}
-            />
-          )}
-
-          {/* MODULE 7: UNIFIED LINKS GENERATOR & SHARE HUB */}
+          {/* 5. LINKS HUB (Exact same as before) */}
           {activeModule === 'links' && (
             <LinkManagementModule
               forms={forms}
@@ -969,50 +728,39 @@ export default function App() {
             />
           )}
 
-          {/* UNIFIED REPORTS & DATA MODULE (Analytics, Reports, Export, Memo, Marks, Files) */}
-          {activeModule === 'reports-data' && (
+          {/* 6. EXPORT HUB (Strictly Marks File, Memo, Export) */}
+          {activeModule === 'export' && (
             <ReportsAndDataModule
-              activeTab={reportsDataTab}
-              onTabChange={setReportsDataTab}
+              activeTab={exportTab}
+              onTabChange={setExportTab}
               departments={departments}
               subjects={subjects}
               forms={forms}
-              students={students}
-              stats={stats}
               collegeName={collegeName}
               admin={admin}
-              onOpenMarksManagement={() => setActiveModule('marks')}
-              onOpenSettingsDatabase={() => {
-                setSettingsTab('database');
-                setActiveModule('settings');
+              onOpenMarksManagement={() => {
+                setPracticalTab('marks');
+                setActiveModule('practical');
               }}
-              onDataChanged={loadCollegeDatabase}
             />
           )}
 
-          {/* UNIFIED SETTINGS HUB (General, Customization, Profile & Password, Major Incharges, Activity Logs, Database) */}
-          {(activeModule === 'settings' ||
-            activeModule === 'appearance-settings' ||
-            activeModule === 'incharges' ||
-            activeModule === 'logs' ||
-            activeModule === 'profile' ||
-            activeModule === 'change-password') && (
+          {/* 7. ANALYTICS (Department & Subject-wise Completion) */}
+          {activeModule === 'analytics' && (
+            <AnalyticsModule departments={departments} forms={forms} />
+          )}
+
+          {/* 8. SETTINGS (General, Backup Excel, Incharges, Account) */}
+          {activeModule === 'settings' && (
             <SettingsModule
               activeTab={settingsTab}
-              onTabChange={(tab) => {
-                setSettingsTab(tab);
-                if (activeModule !== 'settings') {
-                  setActiveModule('settings');
-                }
-              }}
-              accountInitialTab={settingsAccountTab}
+              onTabChange={setSettingsTab}
               admin={admin}
               bootstrapStatus={bootstrapStatus}
               appearanceSettings={appearanceSettings}
               collegeName={collegeName}
               departments={departments}
               onAdminThemeModeChange={handleAdminThemeModeChange}
-              onAppearanceChanged={handleAppearanceChanged}
               onUpdateInstitutionName={(name) => {
                 setCollegeName(name);
                 logActivity('INSTITUTION_NAME_UPDATED', `Updated college identity to ${name}`);
@@ -1023,7 +771,6 @@ export default function App() {
                   prev ? { ...prev, adminUsername: updated.username } : prev
                 );
               }}
-              onDataChanged={loadCollegeDatabase}
             />
           )}
         </main>
@@ -1070,7 +817,6 @@ export default function App() {
           }}
         />
       )}
-
     </div>
   );
 }

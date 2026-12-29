@@ -126,22 +126,6 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
 
       const snap = await fetchPracticalMarksDatabaseSnapshot(forceRefresh);
       setSnapshot(snap);
-
-      if (isInitial && snap.sessions.length > 0) {
-        const activeSess = snap.sessions.filter((s) => s.isActive !== false);
-        const prefSess =
-          activeSess.find((s) => s.sessionName === '2025-29') || activeSess[0] || snap.sessions[0];
-        setSelectedSession((prev) => prev || prefSess.sessionName);
-      }
-
-      if (isInitial && snap.semesters.length > 0) {
-        const activeSems = snap.semesters.filter((s) => s.isActive !== false);
-        const prefSem =
-          activeSems.find((s) => s.semesterName === 'Semester 2' || s.order === 2) ||
-          activeSems[0] ||
-          snap.semesters[0];
-        setSelectedSemester((prev) => prev || prefSem.semesterName);
-      }
     } catch (err: any) {
       setStatusMessage({
         type: 'error',
@@ -751,7 +735,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                     onChange={(e) => setSelectedSession(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-blue-500"
                   >
-                    <option value="">Select Session</option>
+                    <option value="">-- Choose Session --</option>
                     {(snapshot?.sessions || [])
                       .filter((s) => s.isActive !== false)
                       .map((s) => (
@@ -771,7 +755,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                     onChange={(e) => setSelectedSemester(e.target.value)}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-blue-500"
                   >
-                    <option value="">Select Semester</option>
+                    <option value="">-- Choose Semester --</option>
                     {(snapshot?.semesters || [])
                       .filter((s) => s.isActive !== false)
                       .map((s) => (
