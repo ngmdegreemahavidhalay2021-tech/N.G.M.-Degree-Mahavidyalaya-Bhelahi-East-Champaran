@@ -907,12 +907,15 @@ export async function duplicatePracticalForm(id: string): Promise<PracticalForm>
 
 export async function deletePracticalForm(id: string): Promise<void> {
   try {
-    // 1. Delete associated form enrollments in batches so form rosters are cleared
+    // 1. Delete associated form enrollments in safe chunks (<=400 per batch)
     const enrSnap = await getDocs(query(collection(db, 'formEnrollments'), where('practicalFormId', '==', id)));
     if (!enrSnap.empty) {
-      const batch = writeBatch(db);
-      enrSnap.forEach((d) => batch.delete(d.ref));
-      await batch.commit();
+      const docs = enrSnap.docs;
+      for (let i = 0; i < docs.length; i += 400) {
+        const batch = writeBatch(db);
+        docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
     }
 
     // 2. Delete the practical form document from practicalForms
@@ -927,16 +930,24 @@ export async function deletePracticalForm(id: string): Promise<void> {
 export async function deleteAllPracticalForms(formIds?: string[]): Promise<void> {
   try {
     const formsSnap = await getDocs(collection(db, 'practicalForms'));
-    const batch = writeBatch(db);
-    formsSnap.forEach((d) => batch.delete(d.ref));
-    await batch.commit();
+    if (!formsSnap.empty) {
+      const formDocs = formsSnap.docs;
+      for (let i = 0; i < formDocs.length; i += 400) {
+        const batch = writeBatch(db);
+        formDocs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
+    }
 
-    // Clean up all form enrollments
+    // Clean up all form enrollments in safe chunks
     const enrSnap = await getDocs(collection(db, 'formEnrollments'));
     if (!enrSnap.empty) {
-      const batchEnr = writeBatch(db);
-      enrSnap.forEach((d) => batchEnr.delete(d.ref));
-      await batchEnr.commit();
+      const enrDocs = enrSnap.docs;
+      for (let i = 0; i < enrDocs.length; i += 400) {
+        const batchEnr = writeBatch(db);
+        enrDocs.slice(i, i + 400).forEach((d) => batchEnr.delete(d.ref));
+        await batchEnr.commit();
+      }
     }
 
     invalidateCrossModuleCaches();

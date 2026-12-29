@@ -197,6 +197,15 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
   const [status, setStatus] = useState<'draft' | 'published' | 'closed'>('published');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   // Candidate Roster Management Modal State
   const [activeRosterForm, setActiveRosterForm] = useState<PracticalForm | null>(null);
@@ -726,45 +735,49 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
     }
   };
 
-  const handleDelete = async (id: string, titleStr: string) => {
-    const ok = window.confirm(`Permanently delete practical form "${titleStr}"?`);
-    if (!ok) return;
-
-    try {
-      await deletePracticalForm(id);
-      onRefresh();
-    } catch (err: any) {
-      alert(err.message || 'Failed to delete form');
-    }
+  const handleDelete = (id: string, titleStr: string) => {
+    setActionFeedback(null);
+    setPendingConfirm({
+      title: 'Delete Practical Form',
+      message: `Permanently delete practical form "${titleStr}" and its enrolled roster?`,
+      confirmLabel: 'Delete Form',
+      danger: true,
+      onConfirm: async () => {
+        await deletePracticalForm(id);
+        setActionFeedback({ type: 'success', text: `Deleted "${titleStr}".` });
+        onRefresh();
+      },
+    });
   };
 
-  const handleDeleteAllForms = async () => {
+  const handleDeleteAllForms = () => {
     if (forms.length === 0) return;
-    const ok = window.confirm(
-      `Permanently delete ALL (${forms.length}) practical examination forms? This will reset Total Forms counter to 0.`
-    );
-    if (!ok) return;
-
-    try {
-      await deleteAllPracticalForms();
-      onRefresh();
-    } catch (err: any) {
-      alert(err.message || 'Failed to delete all practical forms');
-    }
+    setActionFeedback(null);
+    setPendingConfirm({
+      title: 'Delete All Practical Forms',
+      message: `Permanently delete ALL (${forms.length}) practical examination forms? This action cannot be undone.`,
+      confirmLabel: 'Delete All Forms',
+      danger: true,
+      onConfirm: async () => {
+        await deleteAllPracticalForms();
+        setActionFeedback({ type: 'success', text: 'Deleted all practical forms.' });
+        onRefresh();
+      },
+    });
   };
 
-  const handleRegenerateToken = async (id: string) => {
-    const ok = window.confirm(
-      'Regenerate public shareable link? The previous link will immediately stop working.'
-    );
-    if (!ok) return;
-
-    try {
-      await regenerateFormToken(id);
-      onRefresh();
-    } catch (err: any) {
-      alert(err.message || 'Failed to regenerate link');
-    }
+  const handleRegenerateToken = (id: string) => {
+    setActionFeedback(null);
+    setPendingConfirm({
+      title: 'Regenerate Shareable Link',
+      message: 'The previous public link will immediately stop working and a new link will be generated.',
+      confirmLabel: 'Regenerate Link',
+      onConfirm: async () => {
+        await regenerateFormToken(id);
+        setActionFeedback({ type: 'success', text: 'Public link regenerated.' });
+        onRefresh();
+      },
+    });
   };
 
   const handleToggleStatus = async (
@@ -1980,6 +1993,72 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
                 className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 transition cursor-pointer"
               >
                 Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-App Feedback Banner */}
+      {actionFeedback && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl border text-xs font-semibold shadow-2xl flex items-center gap-2.5 ${
+            actionFeedback.type === 'error'
+              ? 'bg-rose-950 border-rose-500/50 text-rose-200'
+              : 'bg-emerald-950 border-emerald-500/50 text-emerald-200'
+          }`}
+        >
+          <span>{actionFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setActionFeedback(null)}
+            className="opacity-70 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* In-App Confirm Modal (replaces blocked window.confirm) */}
+      {pendingConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
+            <h3 className="text-base font-bold text-slate-100">{pendingConfirm.title}</h3>
+            <p className="text-xs text-slate-300 leading-relaxed">{pendingConfirm.message}</p>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => setPendingConfirm(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={async () => {
+                  try {
+                    setConfirmBusy(true);
+                    await pendingConfirm.onConfirm();
+                    setPendingConfirm(null);
+                  } catch (err: any) {
+                    setActionFeedback({
+                      type: 'error',
+                      text: err?.message || 'Action failed. Please try again.',
+                    });
+                    setPendingConfirm(null);
+                  } finally {
+                    setConfirmBusy(false);
+                  }
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold text-white cursor-pointer disabled:opacity-50 ${
+                  pendingConfirm.danger
+                    ? 'bg-rose-600 hover:bg-rose-500'
+                    : 'bg-blue-600 hover:bg-blue-500'
+                }`}
+              >
+                {confirmBusy ? 'Please wait...' : pendingConfirm.confirmLabel}
               </button>
             </div>
           </div>
