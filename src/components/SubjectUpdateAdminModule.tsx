@@ -20,6 +20,8 @@ import {
   X,
   RefreshCw,
   FileSpreadsheet,
+  Lock,
+  Clock,
 } from 'lucide-react';
 import type {
   AcademicSemester,
@@ -85,7 +87,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
 
   // Filters
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'pending' | 'draft' | 'submitted' | 'verified'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'pending' | 'incomplete' | 'draft' | 'submitted' | 'verified'>('ALL');
   const [majorFilter, setMajorFilter] = useState<string>('ALL');
   const [copiedFormId, setCopiedFormId] = useState<string | null>(null);
 
@@ -262,11 +264,13 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
     );
   }, [rules, selectedForm]);
 
-  // Rules strictly scoped to the student being edited
+  // Rules strictly scoped to the student being edited (excluding locked MJC)
   const editingStudentRules = useMemo(() => {
     if (!editingStudent) return [];
     return formRules.filter(
-      (r) => r.majorSubjectCode.toUpperCase() === editingStudent.majorSubjectCode.toUpperCase()
+      (r) =>
+        r.majorSubjectCode.toUpperCase() === editingStudent.majorSubjectCode.toUpperCase() &&
+        r.subjectType.toUpperCase() !== 'MJC'
     );
   }, [formRules, editingStudent]);
 
@@ -409,45 +413,152 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
     setSelectionError(null);
   };
 
-  const toggleStudentSubject = (rule: NepEligibilityRule, subj: { subjectId: string; subjectCode: string; subjectName: string; subjectType?: string }) => {
+  const getAdminRuleKey = (
+    allocs: Record<string, NepSubjectSelectionItem[]> | undefined,
+    subjectType: string
+  ) => {
+    if (!allocs) return subjectType;
+    const target = subjectType.toUpperCase();
+    return Object.keys(allocs).find((k) => k.toUpperCase() === target) || subjectType;
+  };
+
+  const getAdminRuleChosen = (
+    allocs: Record<string, NepSubjectSelectionItem[]> | undefined,
+    subjectType: string
+  ): NepSubjectSelectionItem[] => {
+    if (!allocs) return [];
+    const key = getAdminRuleKey(allocs, subjectType);
+    return Array.isArray(allocs[key]) ? allocs[key] : [];
+  };
+
+  const setSingleStudentSubject = (rule: NepEligibilityRule, selectedCode: string) => {
+    if (rule.subjectType.toUpperCase() === 'MJC') return;
     setDraftAllocations((prev) => {
-      const current = prev[rule.subjectType] || [];
-      const exists = current.some(
-        (s) => s.subjectCode.toUpperCase() === subj.subjectCode.toUpperCase()
-      );
-      let nextList: NepSubjectSelectionItem[];
-      if (exists) {
-        nextList = current.filter(
-          (s) => s.subjectCode.toUpperCase() !== subj.subjectCode.toUpperCase()
-        );
-      } else {
-        const item: NepSubjectSelectionItem = {
-          subjectId: subj.subjectId,
-          subjectCode: subj.subjectCode,
-          subjectName: subj.subjectName,
-          subjectType: subj.subjectType || rule.subjectType,
-        };
-        if (rule.maxSelect === 1) {
-          nextList = [item];
-        } else if (current.length < rule.maxSelect) {
-          nextList = [...current, item];
-        } else {
-          return prev;
-        }
+      const next = { ...prev };
+      const key = getAdminRuleKey(next, rule.subjectType);
+      if (!selectedCode) {
+        next[key] = [];
+        return next;
       }
-      return { ...prev, [rule.subjectType]: nextList };
+      const allowed = rule.allowedSubjects.find(
+        (s) => s.subjectCode.toUpperCase() === selectedCode.toUpperCase()
+      );
+      const existing = getAdminRuleChosen(next, rule.subjectType).find(
+        (s) => s.subjectCode.toUpperCase() === selectedCode.toUpperCase()
+      );
+      const chosen = allowed || existing;
+      if (!chosen) return prev;
+      next[key] = [
+        {
+          subjectId: chosen.subjectId,
+          subjectCode: chosen.subjectCode,
+          subjectName: chosen.subjectName,
+          subjectType: rule.subjectType,
+        },
+      ];
+      return next;
+    });
+    setSelectionError(null);
+  };
+
+  const addMultiStudentSubject = (rule: NepEligibilityRule, selectedCode: string) => {
+    if (!selectedCode || rule.subjectType.toUpperCase() === 'MJC') return;
+    setDraftAllocations((prev) => {
+      const next = { ...prev };
+      const key = getAdminRuleKey(next, rule.subjectType);
+      const current = getAdminRuleChosen(next, rule.subjectType);
+      if (current.length >= rule.maxSelect) return prev;
+      if (current.some((c) => c.subjectCode.toUpperCase() === selectedCode.toUpperCase())) {
+        return prev;
+      }
+      const allowed = rule.allowedSubjects.find(
+        (s) => s.subjectCode.toUpperCase() === selectedCode.toUpperCase()
+      );
+      if (!allowed) return prev;
+      next[key] = [
+        ...current,
+        {
+          subjectId: allowed.subjectId,
+          subjectCode: allowed.subjectCode,
+          subjectName: allowed.subjectName,
+          subjectType: rule.subjectType,
+        },
+      ];
+      return next;
+    });
+    setSelectionError(null);
+  };
+
+  const removeMultiStudentSubject = (rule: NepEligibilityRule, subjectCode: string) => {
+    if (rule.subjectType.toUpperCase() === 'MJC') return;
+    setDraftAllocations((prev) => {
+      const next = { ...prev };
+      const key = getAdminRuleKey(next, rule.subjectType);
+      const current = getAdminRuleChosen(next, rule.subjectType);
+      next[key] = current.filter(
+        (c) => c.subjectCode.toUpperCase() !== subjectCode.toUpperCase()
+      );
+      return next;
+    });
+    setSelectionError(null);
+  };
+
+  const getMissingRulesForEnrollment = (std: NepStudentEnrollment) => {
+    const stdRules = formRules.filter(
+      (r) =>
+        r.majorSubjectCode.toUpperCase() === std.majorSubjectCode.toUpperCase() &&
+        r.subjectType.toUpperCase() !== 'MJC'
+    );
+    return stdRules.filter((rule) => {
+      const chosen = getAdminRuleChosen(std.selectedSubjects, rule.subjectType);
+      return rule.minSelect > 0 && chosen.length < rule.minSelect;
     });
   };
 
   const handleSaveStudentSelection = async (actionMode: 'draft' | 'submit' | 'verify') => {
     if (!selectedForm || !editingStudent) return;
+
+    if (actionMode === 'submit' || actionMode === 'verify') {
+      const missing = editingStudentRules.filter((rule) => {
+        const chosen = getAdminRuleChosen(draftAllocations, rule.subjectType);
+        return rule.minSelect > 0 && chosen.length < rule.minSelect;
+      });
+      if (missing.length > 0) {
+        setSelectionError(
+          `Please choose required subject(s) before locking: ${missing.map((m) => m.subjectType).join(', ')}.`
+        );
+        return;
+      }
+    }
+
+    const sanitizedAllocations: Record<string, NepSubjectSelectionItem[]> = {};
+    Object.entries(draftAllocations).forEach(([k, list]) => {
+      if (k.toUpperCase() === 'MJC') return;
+      if (Array.isArray(list) && list.length > 0) {
+        sanitizedAllocations[k] = list;
+      }
+    });
+    const originalMjc = getAdminRuleChosen(editingStudent.selectedSubjects, 'MJC');
+    if (originalMjc.length > 0) {
+      sanitizedAllocations.MJC = originalMjc.map((m) => ({ ...m, subjectType: 'MJC' }));
+    } else if (editingStudent.majorSubjectCode) {
+      sanitizedAllocations.MJC = [
+        {
+          subjectType: 'MJC',
+          subjectId: editingStudent.majorSubjectId,
+          subjectCode: editingStudent.majorSubjectCode,
+          subjectName: editingStudent.majorSubjectName,
+        },
+      ];
+    }
+
     try {
       setSavingSelection(true);
       setSelectionError(null);
       const res = await saveSubjectUpdateSelectionsAdmin(selectedForm.id, actionMode, [
         {
           nepEnrollmentId: editingStudent.id,
-          allocations: draftAllocations,
+          allocations: sanitizedAllocations,
         },
       ]);
       setEditingStudent(null);
@@ -572,7 +683,14 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
       if (majorFilter !== 'ALL' && std.majorSubjectCode.toUpperCase() !== majorFilter.toUpperCase()) {
         return false;
       }
-      if (statusFilter !== 'ALL' && std.subjectUpdateStatus !== statusFilter) return false;
+      if (statusFilter === 'incomplete') {
+        if (std.subjectUpdateStatus === 'submitted' || std.subjectUpdateStatus === 'verified') {
+          return false;
+        }
+        if (getMissingRulesForEnrollment(std).length === 0) return false;
+      } else if (statusFilter !== 'ALL' && std.subjectUpdateStatus !== statusFilter) {
+        return false;
+      }
       if (q) {
         return (
           std.rollNumber.toLowerCase().includes(q) ||
@@ -583,7 +701,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
       }
       return true;
     });
-  }, [enrollments, searchTerm, statusFilter, majorFilter]);
+  }, [enrollments, searchTerm, statusFilter, majorFilter, formRules]);
 
   const counts = useMemo(() => {
     const submitted = enrollments.filter(
@@ -591,8 +709,14 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
     ).length;
     const draft = enrollments.filter((s) => s.subjectUpdateStatus === 'draft').length;
     const pending = enrollments.filter((s) => s.subjectUpdateStatus === 'pending').length;
-    return { total: enrollments.length, submitted, draft, pending };
-  }, [enrollments]);
+    const incomplete = enrollments.filter(
+      (s) =>
+        s.subjectUpdateStatus !== 'submitted' &&
+        s.subjectUpdateStatus !== 'verified' &&
+        getMissingRulesForEnrollment(s).length > 0
+    ).length;
+    return { total: enrollments.length, submitted, draft, pending, incomplete };
+  }, [enrollments, formRules]);
 
   return (
     <div className="space-y-6">
@@ -813,22 +937,22 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
         </div>
 
         {selectedForm && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-800/80 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 pt-2 border-t border-slate-800/80 text-xs">
             <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
               <span className="text-[10px] font-bold uppercase text-slate-400 block">
-                Major Students
+                Total Students
               </span>
               <span className="text-lg font-bold font-mono text-slate-100">{counts.total}</span>
             </div>
             <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
               <span className="text-[10px] font-bold uppercase text-emerald-400 block">
-                Confirmed / Locked
+                Locked / Confirmed
               </span>
               <span className="text-lg font-bold font-mono text-emerald-300">{counts.submitted}</span>
             </div>
             <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
               <span className="text-[10px] font-bold uppercase text-blue-400 block">
-                Draft Saved
+                Saved (Draft)
               </span>
               <span className="text-lg font-bold font-mono text-blue-300">{counts.draft}</span>
             </div>
@@ -837,6 +961,12 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                 Pending
               </span>
               <span className="text-lg font-bold font-mono text-amber-300">{counts.pending}</span>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 col-span-2 sm:col-span-1">
+              <span className="text-[10px] font-bold uppercase text-rose-400 block">
+                Incomplete
+              </span>
+              <span className="text-lg font-bold font-mono text-rose-300">{counts.incomplete}</span>
             </div>
           </div>
         )}
@@ -879,8 +1009,9 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                 className="px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-200"
               >
                 <option value="ALL">All Statuses</option>
-                <option value="pending">Pending</option>
-                <option value="draft">Draft</option>
+                <option value="pending">Pending ({counts.pending})</option>
+                <option value="incomplete">Incomplete ({counts.incomplete})</option>
+                <option value="draft">Saved / Draft ({counts.draft})</option>
                 <option value="submitted">Submitted</option>
                 <option value="verified">Verified</option>
               </select>
@@ -938,9 +1069,13 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                   </tr>
                 ) : (
                   filteredEnrollments.map((std) => {
-                    const extraAllocated = Object.entries(std.selectedSubjects || {}).flatMap(
-                      ([type, items]) => items.map((i) => ({ ...i, type }))
-                    );
+                    const extraAllocated = Object.entries(std.selectedSubjects || {})
+                      .filter(([type]) => type.toUpperCase() !== 'MJC')
+                      .flatMap(([type, items]) => items.map((i) => ({ ...i, type })));
+                    const isLockedRow =
+                      std.subjectUpdateStatus === 'verified' ||
+                      std.subjectUpdateStatus === 'submitted';
+                    const missingRowRules = isLockedRow ? [] : getMissingRulesForEnrollment(std);
                     return (
                       <tr key={std.id} className="hover:bg-slate-800/40">
                         <td className="py-3 px-4 font-mono font-bold text-slate-200 tabular-nums">
@@ -954,7 +1089,8 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                         </td>
                         <td className="py-3 px-4">
                           <div className="flex flex-wrap gap-1.5">
-                            <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[11px] font-semibold text-indigo-300">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[11px] font-semibold text-indigo-300">
+                              <Lock className="w-2.5 h-2.5" />
                               MJC: {std.majorSubjectCode}
                             </span>
                             {extraAllocated.map((item) => (
@@ -968,21 +1104,36 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                                 {item.subjectName} ({item.subjectCode})
                               </span>
                             ))}
+                            {!isLockedRow && missingRowRules.length > 0 && (
+                              <span className="px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/25 text-[10px] font-semibold text-rose-300">
+                                Missing: {missingRowRules.map((r) => r.subjectType).join(', ')}
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="py-3 px-4 text-center">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                              std.subjectUpdateStatus === 'verified' ||
-                              std.subjectUpdateStatus === 'submitted'
-                                ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
-                                : std.subjectUpdateStatus === 'draft'
-                                ? 'bg-blue-500/15 text-blue-300 border border-blue-500/30'
-                                : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
-                            }`}
-                          >
-                            {std.subjectUpdateStatus}
-                          </span>
+                          {isLockedRow ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                              <Lock className="w-3 h-3" />
+                              {std.subjectUpdateStatus === 'verified' ? 'Verified' : 'Locked'}
+                            </span>
+                          ) : missingRowRules.length > 0 &&
+                            (extraAllocated.length > 0 || std.subjectUpdateStatus === 'draft') ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                              <AlertTriangle className="w-3 h-3" />
+                              Incomplete
+                            </span>
+                          ) : std.subjectUpdateStatus === 'draft' ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                              <CheckCircle2 className="w-3 h-3" />
+                              Saved
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              <Clock className="w-3 h-3" />
+                              Pending
+                            </span>
+                          )}
                         </td>
                         <td className="py-3 px-4 text-right">
                           <button
@@ -1243,14 +1394,51 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
               </div>
             ) : (
               <div className="space-y-4">
+                {/* Locked MJC Card */}
+                <div className="p-4 rounded-xl bg-indigo-950/30 border border-indigo-500/30 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-indigo-200 uppercase flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-indigo-300" />
+                      MJC Basket (Locked)
+                    </span>
+                    <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300">
+                      Fixed from Excel
+                    </span>
+                  </div>
+                  <div className="px-3 py-2 rounded-lg bg-slate-950/80 border border-indigo-500/25 text-xs font-semibold text-slate-100">
+                    {editingStudent.majorSubjectName} ({editingStudent.majorSubjectCode})
+                  </div>
+                </div>
+
                 {editingStudentRules.map((rule) => {
-                  const chosen = draftAllocations[rule.subjectType] || [];
+                  const chosen = getAdminRuleChosen(draftAllocations, rule.subjectType);
                   const validCount =
                     chosen.length >= rule.minSelect && chosen.length <= rule.maxSelect;
+                  const isMissing = rule.minSelect > 0 && chosen.length < rule.minSelect;
+                  const remainingSlots = Math.max(0, rule.maxSelect - chosen.length);
+                  const availableForDropdown = rule.allowedSubjects.filter(
+                    (subj) =>
+                      !chosen.some(
+                        (c) => c.subjectCode.toUpperCase() === subj.subjectCode.toUpperCase()
+                      )
+                  );
+                  const currentSingle = chosen[0] || null;
+                  const singleOptions =
+                    currentSingle &&
+                    !rule.allowedSubjects.some(
+                      (a) => a.subjectCode.toUpperCase() === currentSingle.subjectCode.toUpperCase()
+                    )
+                      ? [currentSingle, ...rule.allowedSubjects]
+                      : rule.allowedSubjects;
+
                   return (
                     <div
                       key={rule.id}
-                      className="p-4 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5"
+                      className={`p-4 rounded-xl border space-y-2.5 ${
+                        isMissing
+                          ? 'bg-amber-950/10 border-amber-500/35'
+                          : 'bg-slate-950/70 border-slate-800'
+                      }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div>
@@ -1272,41 +1460,100 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                         </span>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {rule.allowedSubjects.map((subj) => {
-                          const isChecked = chosen.some(
-                            (c) => c.subjectCode.toUpperCase() === subj.subjectCode.toUpperCase()
-                          );
-                          return (
-                            <button
-                              key={subj.subjectId}
-                              type="button"
-                              onClick={() => toggleStudentSubject(rule, subj)}
-                              className={`flex items-center justify-between gap-2 p-2.5 rounded-lg border text-left transition-colors cursor-pointer ${
-                                isChecked
-                                  ? 'bg-blue-600/20 border-blue-500/50 text-white'
-                                  : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-700'
-                              }`}
-                            >
-                              <div className="min-w-0">
-                                <div className="font-mono text-[11px] font-bold text-blue-400">
-                                  {subj.subjectCode}
+                      {rule.maxSelect === 1 ? (
+                        <div className="space-y-2">
+                          {currentSingle ? (
+                            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-blue-600/15 border border-blue-500/40 text-xs text-slate-100">
+                              <span>
+                                <span className="font-mono font-bold text-blue-300 mr-1.5">
+                                  {currentSingle.subjectCode}
+                                </span>
+                                {currentSingle.subjectName}
+                              </span>
+                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-300 shrink-0">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Selected
+                              </span>
+                            </div>
+                          ) : (
+                            <p className="text-[11px] font-semibold text-amber-300">
+                              Not selected — choose from dropdown below
+                            </p>
+                          )}
+
+                          <select
+                            value={currentSingle ? currentSingle.subjectCode : ''}
+                            onChange={(e) => setSingleStudentSubject(rule, e.target.value)}
+                            className={`w-full px-3 py-2 rounded-lg bg-slate-900 border text-xs text-slate-100 ${
+                              isMissing ? 'border-amber-500/60' : 'border-slate-700'
+                            }`}
+                          >
+                            <option value="">-- Choose {rule.subjectType} Subject --</option>
+                            {singleOptions.map((subj) => (
+                              <option key={subj.subjectCode} value={subj.subjectCode}>
+                                {subj.subjectCode} — {subj.subjectName}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {chosen.length > 0 && (
+                            <div className="space-y-1.5">
+                              {chosen.map((item) => (
+                                <div
+                                  key={item.subjectCode}
+                                  className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-blue-600/15 border border-blue-500/40 text-xs text-slate-100"
+                                >
+                                  <span>
+                                    <span className="font-mono font-bold text-blue-300 mr-1.5">
+                                      {item.subjectCode}
+                                    </span>
+                                    {item.subjectName}
+                                  </span>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        removeMultiStudentSubject(rule, item.subjectCode)
+                                      }
+                                      className="text-slate-400 hover:text-rose-300 cursor-pointer"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
                                 </div>
-                                <div className="text-xs truncate">{subj.subjectName}</div>
-                              </div>
-                              <div
-                                className={`w-4 h-4 rounded flex items-center justify-center border shrink-0 ${
-                                  isChecked
-                                    ? 'bg-blue-600 border-blue-500 text-white'
-                                    : 'border-slate-600 bg-slate-950'
-                                }`}
-                              >
-                                {isChecked && <Check className="w-3 h-3" />}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
+                              ))}
+                            </div>
+                          )}
+
+                          {remainingSlots > 0 &&
+                            Array.from({ length: remainingSlots }).map((_, slotIdx) => {
+                              const slotRequired = chosen.length + slotIdx < rule.minSelect;
+                              return (
+                                <select
+                                  key={`admin_slot_${slotIdx}`}
+                                  value=""
+                                  onChange={(e) => addMultiStudentSubject(rule, e.target.value)}
+                                  className={`w-full px-3 py-2 rounded-lg bg-slate-900 border text-xs text-slate-100 ${
+                                    slotRequired ? 'border-amber-500/60' : 'border-slate-700'
+                                  }`}
+                                >
+                                  <option value="">
+                                    -- Choose {rule.subjectType} Subject #{chosen.length + slotIdx + 1}{' '}
+                                    {slotRequired ? '(Required)' : '(Optional)'} --
+                                  </option>
+                                  {availableForDropdown.map((subj) => (
+                                    <option key={subj.subjectCode} value={subj.subjectCode}>
+                                      {subj.subjectCode} — {subj.subjectName}
+                                    </option>
+                                  ))}
+                                </select>
+                              );
+                            })}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
