@@ -30,6 +30,7 @@ interface PublicCiaMarksFormProps {
   token: string;
   collegeName: string;
   onExit: () => void;
+  isAdminPreview?: boolean;
 }
 
 interface MarkCellDraft {
@@ -63,6 +64,7 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
   token,
   collegeName,
   onExit,
+  isAdminPreview = false,
 }) => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -458,14 +460,25 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
           <ShieldAlert className="w-10 h-10 text-rose-400 mx-auto" />
           <h2 className="text-lg font-bold">CIA Marks Portal Unavailable</h2>
           <p className="text-xs text-slate-400">{error}</p>
-          <button
-            type="button"
-            onClick={onExit}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-slate-200"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Back</span>
-          </button>
+          <div className="flex items-center justify-center gap-2">
+            {!isAdminPreview && (
+              <button
+                type="button"
+                onClick={loadPortal}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+              >
+                <span>Retry</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onExit}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+            >
+              {isAdminPreview && <ArrowLeft className="w-3.5 h-3.5" />}
+              <span>{isAdminPreview ? 'Back to Admin' : 'Close'}</span>
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -699,8 +712,8 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
             onClick={onExit}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 w-fit cursor-pointer"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Exit</span>
+            {isAdminPreview && <ArrowLeft className="w-3.5 h-3.5" />}
+            <span>{isAdminPreview ? 'Back to Admin' : 'Close Portal'}</span>
           </button>
         </div>
 

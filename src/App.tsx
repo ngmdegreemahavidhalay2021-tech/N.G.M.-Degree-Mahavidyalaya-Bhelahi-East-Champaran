@@ -17,6 +17,8 @@ import {
   Menu,
   Sparkles,
   ArrowRight,
+  CheckCircle2,
+  RotateCcw,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { Sidebar, SidebarModuleKey } from './components/Sidebar';
@@ -86,6 +88,9 @@ export default function App() {
   const [selectedFormForMarks, setSelectedFormForMarks] = useState<string | undefined>();
   const [publicFormToken, setPublicFormToken] = useState<string | null>(null);
   const [publicPortalMode, setPublicPortalMode] = useState<'practical' | 'subject-update' | 'cia'>('practical');
+  const [isAdminPreview, setIsAdminPreview] = useState(false);
+  const [isDirectPublicEntry, setIsDirectPublicEntry] = useState(false);
+  const [publicPortalClosed, setPublicPortalClosed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
   // Lightweight College Data Models (avoid heavy full-collection reads on mount)
@@ -166,6 +171,9 @@ export default function App() {
       } else {
         setPublicPortalMode('practical');
       }
+      setIsDirectPublicEntry(true);
+      setIsAdminPreview(false);
+      setPublicPortalClosed(false);
       setPublicFormToken(token);
     }
     initSystem(Boolean(token));
@@ -230,25 +238,28 @@ export default function App() {
         }
       }
 
-      const savedToken = getAdminSessionToken();
-      if (savedToken) {
-        try {
-          const res = await fetch('/api/auth/verify-session', {
-            method: 'POST',
-            credentials: 'include',
-            headers: getAdminAuthHeaders(),
-            body: JSON.stringify({ token: savedToken }),
-          });
-          const data = await res.json();
-          if (data.valid && data.admin) {
-            setAdminSessionToken(data.token || savedToken);
-            setAdmin(data.admin);
-            await loadCollegeDatabase();
-          } else {
-            clearAdminSessionToken();
+      // Never restore an admin session or load college DB when booting a public/incharge link
+      if (!isStaffRoute) {
+        const savedToken = getAdminSessionToken();
+        if (savedToken) {
+          try {
+            const res = await fetch('/api/auth/verify-session', {
+              method: 'POST',
+              credentials: 'include',
+              headers: getAdminAuthHeaders(),
+              body: JSON.stringify({ token: savedToken }),
+            });
+            const data = await res.json();
+            if (data.valid && data.admin) {
+              setAdminSessionToken(data.token || savedToken);
+              setAdmin(data.admin);
+              await loadCollegeDatabase();
+            } else {
+              clearAdminSessionToken();
+            }
+          } catch {
+            // Token verification failed
           }
-        } catch {
-          // Token verification failed
         }
       }
     } catch (err) {
@@ -347,19 +358,58 @@ export default function App() {
     );
   }
 
-  // Public Teacher / Examiner / Major Incharge Routes (100% unchanged)
+  // Public Teacher / Examiner / Major Incharge Routes (strictly isolated from Admin Panel)
   if (publicFormToken) {
+    const canReturnToAdmin = isAdminPreview && Boolean(admin);
+
     const exitPublic = () => {
-      setPublicFormToken(null);
-      setPublicPortalMode('practical');
-      window.history.replaceState({}, '', '/');
+      if (canReturnToAdmin) {
+        setPublicFormToken(null);
+        setIsAdminPreview(false);
+        setPublicPortalClosed(false);
+        setPublicPortalMode('practical');
+        return;
+      }
+      // Incharge direct link: never navigate to Admin Panel or Admin Login
+      setPublicPortalClosed(true);
     };
+
+    if (!canReturnToAdmin && publicPortalClosed) {
+      return (
+        <div className="staff-marks-portal min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center space-y-4 shadow-xl">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-6 h-6 text-emerald-400" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                {collegeName}
+              </p>
+              <h2 className="text-lg font-bold text-slate-100">Portal Closed</h2>
+              <p className="text-xs text-slate-400">
+                Aapka portal surakshit roop se band ho gaya hai. Aap is browser tab ko band kar sakte hain.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPublicPortalClosed(false)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reopen Form</span>
+            </button>
+          </div>
+        </div>
+      );
+    }
+
     if (publicPortalMode === 'subject-update') {
       return (
         <PublicSubjectUpdateForm
           token={publicFormToken}
           collegeName={collegeName}
           onExit={exitPublic}
+          isAdminPreview={canReturnToAdmin}
         />
       );
     }
@@ -369,6 +419,7 @@ export default function App() {
           token={publicFormToken}
           collegeName={collegeName}
           onExit={exitPublic}
+          isAdminPreview={canReturnToAdmin}
         />
       );
     }
@@ -376,8 +427,22 @@ export default function App() {
       <PublicPracticalForm
         token={publicFormToken}
         collegeName={collegeName}
-        onExit={exitPublic}
+        onExit={canReturnToAdmin ? exitPublic : undefined}
       />
+    );
+  }
+
+  // Hard fallback guard: direct public link sessions can never reach admin routes
+  if (isDirectPublicEntry && !isAdminPreview) {
+    return (
+      <div className="staff-marks-portal min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-2xl p-6 text-center space-y-2 shadow-xl">
+          <h2 className="text-lg font-bold text-slate-100">Portal Closed</h2>
+          <p className="text-xs text-slate-400">
+            Please open your assigned examination link again from WhatsApp/message if needed.
+          </p>
+        </div>
+      </div>
     );
   }
 
@@ -671,6 +736,8 @@ export default function App() {
               onSelectFormId={setSelectedFormForMarks}
               onRefresh={loadCollegeDatabase}
               onOpenPublicPreview={(token) => {
+                setIsAdminPreview(true);
+                setPublicPortalClosed(false);
                 setPublicPortalMode('practical');
                 setPublicFormToken(token);
               }}
@@ -686,6 +753,8 @@ export default function App() {
               departments={departments}
               directoryStudents={students}
               onOpenPublicPreview={(token) => {
+                setIsAdminPreview(true);
+                setPublicPortalClosed(false);
                 setPublicPortalMode('subject-update');
                 setPublicFormToken(token);
               }}
@@ -700,6 +769,8 @@ export default function App() {
               departments={departments}
               collegeName={collegeName}
               onOpenPublicPreview={(token) => {
+                setIsAdminPreview(true);
+                setPublicPortalClosed(false);
                 setPublicPortalMode('cia');
                 setPublicFormToken(token);
               }}
@@ -714,14 +785,20 @@ export default function App() {
               subjects={subjects}
               onRefresh={loadCollegeDatabase}
               onOpenPublicPreview={(token) => {
+                setIsAdminPreview(true);
+                setPublicPortalClosed(false);
                 setPublicPortalMode('practical');
                 setPublicFormToken(token);
               }}
               onOpenSubjectUpdatePreview={(token) => {
+                setIsAdminPreview(true);
+                setPublicPortalClosed(false);
                 setPublicPortalMode('subject-update');
                 setPublicFormToken(token);
               }}
               onOpenCiaPreview={(token) => {
+                setIsAdminPreview(true);
+                setPublicPortalClosed(false);
                 setPublicPortalMode('cia');
                 setPublicFormToken(token);
               }}
