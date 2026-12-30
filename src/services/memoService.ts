@@ -9,6 +9,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { registerCacheInvalidator } from '../lib/cacheInvalidation';
+import { isSubjectArchivedInForm } from '../lib/practicalFormLock';
 import {
   FormEnrollment,
   PaperStudent,
@@ -60,7 +61,9 @@ function getFormCoveredSubjects(form: PracticalForm, enrollments: FormEnrollment
   const subjSet = new Set<string>();
   const add = (raw?: string | null) => {
     const clean = String(raw || '').trim().toUpperCase();
-    if (clean) subjSet.add(clean);
+    if (!clean) return;
+    if (isSubjectArchivedInForm(form, clean)) return;
+    subjSet.add(clean);
   };
 
   if (Array.isArray(form.subjectAssignments)) {
@@ -76,7 +79,7 @@ function getFormCoveredSubjects(form: PracticalForm, enrollments: FormEnrollment
   if (subjSet.size === 0 && form.subjectName) {
     add(form.subjectName);
   }
-  // Ensure any subject present in actual enrollments for this form is also included
+  // Ensure any active (non-archived) subject present in actual enrollments for this form is included
   enrollments.forEach((enr) => add(enr.subject || form.subjectName));
 
   return Array.from(subjSet);
@@ -278,7 +281,7 @@ export async function fetchMemoSubjectsForSelection(
       enrs.forEach((enr) => {
         const subj = (enr.subject || form.subjectName || '').trim().toUpperCase();
         const roll = String(enr.rollNumber ?? '').trim().toUpperCase();
-        if (!subj) return;
+        if (!subj || isSubjectArchivedInForm(form, subj)) return;
         const entry = ensureEntry(subj, formPaper);
         if (entry) {
           entry.formIdSet.add(form.id);
@@ -380,6 +383,7 @@ export async function fetchMemoRollNumbers(params: {
   matchingForms.forEach((form) => {
     const enrs = (dataset.enrollmentsByFormId[form.id] || []).filter((enr) => {
       const enrSubj = (enr.subject || form.subjectName || '').trim().toUpperCase();
+      if (isSubjectArchivedInForm(form, enrSubj)) return false;
       return enrSubj === normSubj;
     });
     enrs.forEach((enr) => {

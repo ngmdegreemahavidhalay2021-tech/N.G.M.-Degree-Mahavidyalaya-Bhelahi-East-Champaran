@@ -30,6 +30,7 @@ import {
   PracticalStudentMarkRow,
 } from '../types/practicalMarksGenerator';
 import { formatPracticalPaperLabel } from '../lib/practicalMarksExcel';
+import { isSubjectArchivedInForm } from '../lib/practicalFormLock';
 import { normalizeSemester } from './collegeService';
 
 export function normalizePaperName(raw?: string | null): string {
@@ -337,6 +338,9 @@ export function extractAvailableExamTypes(
     if (!isActualEnteredMarkRecord(m)) return;
     if (isCiaOrNonPracticalText(m.subject, m.remarks)) return;
     if (m.practicalFormId && formById.has(m.practicalFormId)) {
+      const f = formById.get(m.practicalFormId)!;
+      const subj = String(m.subject || f.subjectName || '').trim().toUpperCase();
+      if (isSubjectArchivedInForm(f, subj)) return;
       actualMarksByFormId.set(m.practicalFormId, (actualMarksByFormId.get(m.practicalFormId) || 0) + 1);
     } else if (m.assignmentId && assignById.has(m.assignmentId)) {
       actualMarksByAssignId.set(m.assignmentId, (actualMarksByAssignId.get(m.assignmentId) || 0) + 1);
@@ -346,7 +350,10 @@ export function extractAvailableExamTypes(
   const enrollmentCountByFormId = new Map<string, number>();
   snapshot.formEnrollments.forEach((e) => {
     if (e.status === 'removed') return;
-    if (!formById.has(e.practicalFormId)) return;
+    const f = formById.get(e.practicalFormId);
+    if (!f) return;
+    const subj = String(e.subject || f.subjectName || '').trim().toUpperCase();
+    if (isSubjectArchivedInForm(f, subj)) return;
     enrollmentCountByFormId.set(e.practicalFormId, (enrollmentCountByFormId.get(e.practicalFormId) || 0) + 1);
   });
 
@@ -513,8 +520,9 @@ export function extractAvailablePapers(
     if (e.status === 'removed') return;
     const form = formById.get(e.practicalFormId);
     if (!form) return;
-    const entry = ensurePaper((form.subjectType || 'MJC') as SubjectType, form.paperName);
     const subj = String(e.subject || form.subjectName || '').trim().toUpperCase();
+    if (isSubjectArchivedInForm(form, subj)) return;
+    const entry = ensurePaper((form.subjectType || 'MJC') as SubjectType, form.paperName);
     const roll = String(e.rollNumber || e.studentId || e.id).trim().toUpperCase();
     entry.rollKeys.add(`${form.id}::${subj}::${roll}`);
   });
@@ -524,8 +532,9 @@ export function extractAvailablePapers(
     if (isCiaOrNonPracticalText(m.subject, m.remarks)) return;
     const form = formById.get(m.practicalFormId);
     if (!form) return;
-    const entry = ensurePaper((form.subjectType || 'MJC') as SubjectType, form.paperName);
     const subj = String(m.subject || form.subjectName || '').trim().toUpperCase();
+    if (isSubjectArchivedInForm(form, subj)) return;
+    const entry = ensurePaper((form.subjectType || 'MJC') as SubjectType, form.paperName);
     const roll = String(m.rollNumber || m.studentId || m.id).trim().toUpperCase();
     entry.actualMarkKeys.add(`${form.id}::${subj}::${roll}`);
   });
@@ -616,6 +625,8 @@ export function extractAvailableDepartments(
     if (e.status === 'removed') return;
     const form = formById.get(e.practicalFormId);
     if (!form) return;
+    const subj = String(e.subject || form.subjectName || '').trim().toUpperCase();
+    if (isSubjectArchivedInForm(form, subj)) return;
     const dId = form.departmentId || e.departmentId;
     const entry = ensureDept(dId, form.departmentName);
     entry.studentCount += 1;
@@ -625,6 +636,8 @@ export function extractAvailableDepartments(
     if (!isActualEnteredMarkRecord(m)) return;
     const form = formById.get(m.practicalFormId);
     if (!form) return;
+    const subj = String(m.subject || form.subjectName || '').trim().toUpperCase();
+    if (isSubjectArchivedInForm(form, subj)) return;
     const entry = ensureDept(form.departmentId, form.departmentName);
     entry.actualMarksCount += 1;
   });
@@ -699,6 +712,7 @@ export function extractAvailableSubjects(
     const form = formById.get(e.practicalFormId);
     if (!form) return;
     const subjName = (e.subject || form.subjectName || '').trim().toUpperCase();
+    if (isSubjectArchivedInForm(form, subjName)) return;
     const entry = ensureSubj(subjName);
     if (!entry) return;
     const dId = form.departmentId || e.departmentId;
@@ -715,6 +729,7 @@ export function extractAvailableSubjects(
     const form = formById.get(m.practicalFormId);
     if (!form) return;
     const subjName = (m.subject || form.subjectName || '').trim().toUpperCase();
+    if (isSubjectArchivedInForm(form, subjName)) return;
     const entry = ensureSubj(subjName);
     if (!entry) return;
     if (form.departmentId) {
@@ -943,6 +958,7 @@ export function buildCategoryPracticalMarksPayload(
     fEnrs.forEach((enr) => {
       const subj = (enr.subject || form.subjectName || '').trim().toUpperCase();
       if (!subj) return;
+      if (isSubjectArchivedInForm(form, subj)) return;
       if (subjFilter && subj !== subjFilter) return;
 
       // In multi-subject forms (e.g. SCIENCE), if exporting category-wide without subject filter,
@@ -1008,6 +1024,7 @@ export function buildCategoryPracticalMarksPayload(
       if (!isActualEnteredMarkRecord(m)) return;
       const subj = (m.subject || form.subjectName || '').trim().toUpperCase();
       if (!subj) return;
+      if (isSubjectArchivedInForm(form, subj)) return;
       if (subjFilter && subj !== subjFilter) return;
       const roll = String(m.rollNumber ?? '').trim();
       const status: PracticalStudentMarkRow['status'] = m.isPresent === false ? 'ABSENT' : 'PRESENT';

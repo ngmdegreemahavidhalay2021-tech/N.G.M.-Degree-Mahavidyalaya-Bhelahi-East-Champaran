@@ -2,7 +2,7 @@ import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
 import { sanitizeSpreadsheetCell } from './spreadsheetSanitize';
 import { formatPracticalPaperLabel } from './practicalMarksExcel';
-import { isPracticalFormSubjectLocked } from './practicalFormLock';
+import { isPracticalFormSubjectLocked, isSubjectArchivedInForm } from './practicalFormLock';
 import {
   PracticalForm,
   FormEnrollment,
@@ -111,6 +111,9 @@ export function generateExportRecords(
       const rawSubj = (enr.subject || form.subjectName || 'GENERAL').trim().toUpperCase();
       const markRec = marksByStudentAndSubj.get(`${enr.studentId}_${rawSubj}`) || marksByStudentId.get(enr.studentId);
       const candidateSubject = (enr.subject || markRec?.subject || form.subjectName || 'GENERAL').trim().toUpperCase();
+
+      // Strictly exclude unchecked/archived subjects on parent-department forms
+      if (isSubjectArchivedInForm(form, candidateSubject)) return;
 
       // Filter by practicalSubject
       if (options.practicalSubject && options.practicalSubject !== 'ALL') {

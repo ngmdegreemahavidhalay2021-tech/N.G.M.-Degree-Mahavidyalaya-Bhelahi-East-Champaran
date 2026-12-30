@@ -29,6 +29,7 @@ import {
   isSubjectEntryLocked,
   type SubjectTargetInput,
 } from '../lib/practicalFormLock';
+import { archiveAndDeletePracticalForm } from './formArchiveService';
 import {
   Department,
   Subject,
@@ -905,53 +906,33 @@ export async function duplicatePracticalForm(id: string): Promise<PracticalForm>
   return newForm;
 }
 
-export async function deletePracticalForm(id: string): Promise<void> {
+export async function deletePracticalForm(id: string, deletedBy = 'Admin'): Promise<void> {
   try {
-    // 1. Delete associated form enrollments in safe chunks (<=400 per batch)
-    const enrSnap = await getDocs(query(collection(db, 'formEnrollments'), where('practicalFormId', '==', id)));
-    if (!enrSnap.empty) {
-      const docs = enrSnap.docs;
-      for (let i = 0; i < docs.length; i += 400) {
-        const batch = writeBatch(db);
-        docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
-        await batch.commit();
-      }
-    }
-
-    // 2. Delete the practical form document from practicalForms
-    await deleteDoc(doc(db, 'practicalForms', id));
-    invalidateCrossModuleCaches();
-    await logActivity('PRACTICAL_FORM_DELETED', `Deleted practical examination form ${id}`, 'PracticalForm', id);
+    await archiveAndDeletePracticalForm(id, deletedBy);
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `practicalForms/${id}`);
   }
 }
 
-export async function deleteAllPracticalForms(formIds?: string[]): Promise<void> {
+export async function deleteAllPracticalForms(formIds?: string[], deletedBy = 'Admin'): Promise<void> {
   try {
     const formsSnap = await getDocs(collection(db, 'practicalForms'));
-    if (!formsSnap.empty) {
-      const formDocs = formsSnap.docs;
-      for (let i = 0; i < formDocs.length; i += 400) {
-        const batch = writeBatch(db);
-        formDocs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
-        await batch.commit();
-      }
-    }
+    const targetIds = formIds && formIds.length > 0
+      ? formIds
+      : formsSnap.docs.map((d) => d.id);
 
-    // Clean up all form enrollments in safe chunks
-    const enrSnap = await getDocs(collection(db, 'formEnrollments'));
-    if (!enrSnap.empty) {
-      const enrDocs = enrSnap.docs;
-      for (let i = 0; i < enrDocs.length; i += 400) {
-        const batchEnr = writeBatch(db);
-        enrDocs.slice(i, i + 400).forEach((d) => batchEnr.delete(d.ref));
-        await batchEnr.commit();
-      }
+    for (const fid of targetIds) {
+      await archiveAndDeletePracticalForm(fid, deletedBy);
     }
 
     invalidateCrossModuleCaches();
-    await logActivity('ALL_PRACTICAL_FORMS_DELETED', 'Deleted all practical examination forms from system', 'PracticalForm');
+    await logActivity(
+      'ALL_PRACTICAL_FORMS_DELETED',
+      `Archived (${targetIds.length}) practical examination forms into 10-day Archive`,
+      'PracticalForm',
+      undefined,
+      deletedBy
+    );
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, 'practicalForms/all');
   }

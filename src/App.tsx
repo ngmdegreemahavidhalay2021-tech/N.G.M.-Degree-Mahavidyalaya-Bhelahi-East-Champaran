@@ -848,6 +848,7 @@ export default function App() {
                   prev ? { ...prev, adminUsername: updated.username } : prev
                 );
               }}
+              onArchiveRestored={loadCollegeDatabase}
             />
           )}
         </main>

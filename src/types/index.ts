@@ -866,5 +866,35 @@ export interface NepAndCiaPortalSummary {
   totalCiaMismatches: number;
 }
 
+// ==================== 10-DAY ARCHIVE & RESTORE ====================
 
+export type FormArchiveType = 'FORM_DELETE' | 'SUBJECT_REMOVE';
+export type FormArchiveStatus = 'archived' | 'restored';
 
+export interface FormArchiveEntry {
+  id: string;
+  type: FormArchiveType;
+  status: FormArchiveStatus;
+  formId: string;
+  formTitle: string;
+  session: string;
+  semester: string;
+  subjectType: string;
+  paperName?: string;
+  departmentId: string;
+  departmentName: string;
+  inchargeName?: string;
+  removedSubjectName?: string;
+  removedSubjectAssignment?: PracticalFormSubjectAssignment;
+  removedSubjectLockKey?: string;
+  removedSubjectLockEntry?: SubjectLockEntry;
+  formSnapshot?: PracticalForm;
+  enrollmentCount: number;
+  marksCount: number;
+  auditNote: string;
+  deletedBy: string;
+  deletedAt: string;
+  expiresAt: string;
+  restoredBy?: string;
+  restoredAt?: string;
+}

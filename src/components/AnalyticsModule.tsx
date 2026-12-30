@@ -20,6 +20,7 @@ import {
   NepSubjectUpdateForm,
   PracticalForm,
 } from '../types';
+import { isSubjectArchivedInForm } from '../lib/practicalFormLock';
 import {
   getAcademicSemesters,
   getAcademicSessions,
@@ -168,6 +169,7 @@ export const AnalyticsModule: React.FC<AnalyticsModuleProps> = ({ departments, f
           const subjectGroups = new Map<string, FormEnrollment[]>();
           activeEnrs.forEach((e) => {
             const subj = (e.subject || form.subjectName || 'UNASSIGNED').trim().toUpperCase();
+            if (isSubjectArchivedInForm(form, subj)) return;
             if (!subjectGroups.has(subj)) subjectGroups.set(subj, []);
             subjectGroups.get(subj)!.push(e);
           });

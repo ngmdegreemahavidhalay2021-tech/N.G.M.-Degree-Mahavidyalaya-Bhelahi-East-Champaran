@@ -601,3 +601,42 @@ export function computeAdminUnlockUpdate(
     updates,
   };
 }
+
+/**
+ * Returns a Set of uppercase subject names marked as 'archived' (unchecked/removed)
+ * inside a parent department PracticalForm.
+ */
+export function getArchivedSubjectNamesInForm(
+  form: Partial<PracticalForm> | null | undefined
+): Set<string> {
+  const archived = new Set<string>();
+  if (!form || !Array.isArray(form.subjectAssignments)) return archived;
+  form.subjectAssignments.forEach((a) => {
+    if (a?.status === 'archived' && a.subjectName) {
+      archived.add(String(a.subjectName).trim().toUpperCase());
+    }
+  });
+  return archived;
+}
+
+/**
+ * Returns true if the specified subject has been unchecked/archived on the form.
+ * If the same subject also has an active assignment entry, it is treated as active.
+ */
+export function isSubjectArchivedInForm(
+  form: Partial<PracticalForm> | null | undefined,
+  subjectName?: string | null
+): boolean {
+  if (!form || !Array.isArray(form.subjectAssignments) || form.subjectAssignments.length === 0) {
+    return false;
+  }
+  const cleanSubj = String(subjectName || '').trim().toUpperCase();
+  if (!cleanSubj) return false;
+  const matches = form.subjectAssignments.filter(
+    (a) => String(a?.subjectName || '').trim().toUpperCase() === cleanSubj
+  );
+  if (matches.length === 0) return false;
+  if (matches.some((a) => a.status !== 'archived')) return false;
+  return true;
+}
+

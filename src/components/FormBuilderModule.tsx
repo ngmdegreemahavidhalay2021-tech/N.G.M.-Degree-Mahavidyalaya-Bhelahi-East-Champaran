@@ -81,6 +81,7 @@ import {
   addSubjectToPracticalForm,
   removeSubjectFromPracticalForm,
 } from '../services/collegeService';
+import { archiveAndRemoveSubjectFromForm } from '../services/formArchiveService';
 
 interface FormBuilderModuleProps {
   forms: PracticalForm[];
@@ -654,6 +655,20 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
           status,
         });
 
+        // Archive any previously active subjects that were unchecked (moves enrollments & marks to 10-day Archive)
+        const newlyUncheckedSubjects = prevAssignments.filter(
+          (pa) =>
+            pa.status !== 'archived' &&
+            !selectedPracticalSubjects.some((s) => s.toUpperCase() === pa.subjectName.toUpperCase())
+        );
+        for (const removedSubj of newlyUncheckedSubjects) {
+          await archiveAndRemoveSubjectFromForm(
+            editingForm.id,
+            removedSubj.subjectName,
+            inchargeName.trim() || 'Admin'
+          );
+        }
+
         // Auto enroll candidates for newly added subjects
         for (const subj of selectedPracticalSubjects) {
           const wasActive = prevAssignments.some(
@@ -738,13 +753,16 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
   const handleDelete = (id: string, titleStr: string) => {
     setActionFeedback(null);
     setPendingConfirm({
-      title: 'Delete Practical Form',
-      message: `Permanently delete practical form "${titleStr}" and its enrolled roster?`,
-      confirmLabel: 'Delete Form',
+      title: 'Move Form to 10-Day Archive',
+      message: `Delete "${titleStr}"? Its form, enrolled students, and marks will be hidden immediately from Export, Memo, and Marks File, and saved in Settings → Archive for 10 days (can be restored anytime).`,
+      confirmLabel: 'Move to Archive',
       danger: true,
       onConfirm: async () => {
         await deletePracticalForm(id);
-        setActionFeedback({ type: 'success', text: `Deleted "${titleStr}".` });
+        setActionFeedback({
+          type: 'success',
+          text: `Moved "${titleStr}" to Archive (10 days). Restore anytime from Settings → Archive.`,
+        });
         onRefresh();
       },
     });
@@ -754,13 +772,16 @@ export const FormBuilderModule: React.FC<FormBuilderModuleProps> = ({
     if (forms.length === 0) return;
     setActionFeedback(null);
     setPendingConfirm({
-      title: 'Delete All Practical Forms',
-      message: `Permanently delete ALL (${forms.length}) practical examination forms? This action cannot be undone.`,
-      confirmLabel: 'Delete All Forms',
+      title: 'Archive All Practical Forms',
+      message: `Move ALL (${forms.length}) practical examination forms to Settings → Archive (10-day retention)? Records will be hidden immediately from Export, Memo, and Marks File.`,
+      confirmLabel: 'Archive All Forms',
       danger: true,
       onConfirm: async () => {
         await deleteAllPracticalForms();
-        setActionFeedback({ type: 'success', text: 'Deleted all practical forms.' });
+        setActionFeedback({
+          type: 'success',
+          text: 'All practical forms moved to Archive (10 days).',
+        });
         onRefresh();
       },
     });

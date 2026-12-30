@@ -5,6 +5,7 @@ import {
   FileSpreadsheet,
   UserCheck,
   User,
+  ArchiveRestore,
 } from 'lucide-react';
 import {
   AdminProfile,
@@ -17,8 +18,9 @@ import { AdminSettingsModule } from './AdminSettingsModule';
 import { ProfileModule } from './ProfileModule';
 import { MajorInchargeModule } from './MajorInchargeModule';
 import { SessionExcelBackupPanel } from './SessionExcelBackupPanel';
+import { ArchiveAuditModule } from './ArchiveAuditModule';
 
-export type SettingsTab = 'general' | 'backup' | 'incharges' | 'account';
+export type SettingsTab = 'general' | 'backup' | 'archive' | 'incharges' | 'account';
 
 interface SettingsModuleProps {
   activeTab: SettingsTab;
@@ -31,6 +33,7 @@ interface SettingsModuleProps {
   onAdminThemeModeChange: (mode: AppearanceMode) => void;
   onUpdateInstitutionName: (name: string) => void;
   onAdminUpdated: (updated: AdminProfile) => void;
+  onArchiveRestored?: () => void;
 }
 
 const TABS: Array<{
@@ -40,6 +43,7 @@ const TABS: Array<{
 }> = [
   { id: 'general', label: 'General', icon: Sliders },
   { id: 'backup', label: 'Backup (Excel)', icon: FileSpreadsheet },
+  { id: 'archive', label: 'Archive (10 Days)', icon: ArchiveRestore },
   { id: 'incharges', label: 'Incharges', icon: UserCheck },
   { id: 'account', label: 'Account', icon: User },
 ];
@@ -55,6 +59,7 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
   onAdminThemeModeChange,
   onUpdateInstitutionName,
   onAdminUpdated,
+  onArchiveRestored,
 }) => {
   const [accountKey, setAccountKey] = useState(0);
 
@@ -124,6 +129,13 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
         <SessionExcelBackupPanel
           departments={departments}
           collegeName={collegeName}
+        />
+      )}
+
+      {activeTab === 'archive' && admin && (
+        <ArchiveAuditModule
+          adminName={admin.fullName || admin.username || 'Admin'}
+          onRestored={onArchiveRestored}
         />
       )}
 
