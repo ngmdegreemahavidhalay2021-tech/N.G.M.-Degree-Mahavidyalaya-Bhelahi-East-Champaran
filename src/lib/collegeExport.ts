@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
 import { sanitizeSpreadsheetCell } from './spreadsheetSanitize';
+import { formatPracticalPaperLabel } from './practicalMarksExcel';
 import {
   PracticalForm,
   FormEnrollment,
@@ -24,6 +25,7 @@ export interface ExportFilterOptions {
   practicalSubject?: string;
   subjectType?: string;
   paperName?: string;
+  paperLabel?: string;
   marksStatus?: 'ALL' | 'ENTERED' | 'PENDING';
   searchQuery?: string;
 }
@@ -83,6 +85,10 @@ export function generateExportRecords(
     if (options.session && options.session !== 'ALL' && (form.session || form.examYear) !== options.session) return;
     if (options.subjectType && options.subjectType !== 'ALL' && (form.subjectType || 'MJC') !== options.subjectType) return;
     if (options.paperName && options.paperName !== 'ALL' && (form.paperName || '') !== options.paperName) return;
+    if (options.paperLabel && options.paperLabel !== 'ALL') {
+      const formPaperLabel = formatPracticalPaperLabel(form.subjectType || 'MJC', form.paperName);
+      if (formPaperLabel !== options.paperLabel) return;
+    }
     if (options.inchargeName && options.inchargeName !== 'ALL' && (form.inchargeName || '') !== options.inchargeName) return;
 
     const enrollments = enrollmentsMap[form.id] || [];

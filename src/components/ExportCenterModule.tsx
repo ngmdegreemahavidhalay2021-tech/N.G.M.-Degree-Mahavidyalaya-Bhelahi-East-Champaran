@@ -29,6 +29,7 @@ import {
 import { getNepStudentEnrollments } from '../services/nepService';
 import { getCiaMarksReport } from '../services/ciaService';
 import { sanitizeSpreadsheetCell } from '../lib/spreadsheetSanitize';
+import { formatPracticalPaperLabel } from '../lib/practicalMarksExcel';
 import {
   generateExportRecords,
   exportMasterCollegeWorkbook,
@@ -60,6 +61,7 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
   const [selectedPracticalSubject, setSelectedPracticalSubject] = useState('ALL');
   const [selectedIncharge, setSelectedIncharge] = useState('ALL');
   const [selectedSubjectType, setSelectedSubjectType] = useState('ALL');
+  const [selectedPaperLabel, setSelectedPaperLabel] = useState('ALL');
   const [selectedFormId, setSelectedFormId] = useState('ALL');
   const [marksStatus, setMarksStatus] = useState<'ALL' | 'ENTERED' | 'PENDING'>('ALL');
   const [subjectUpdateStatus, setSubjectUpdateStatus] = useState<'ALL' | 'submitted' | 'verified' | 'draft' | 'pending'>('ALL');
@@ -241,6 +243,17 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
     return Array.from(new Set(source.filter(Boolean))).sort();
   }, [exportType, ciaRecords, allPracticalRecords]);
 
+  const paperLabelOptions = useMemo(() => {
+    if (exportType !== 'practical') return [];
+    const set = new Set<string>();
+    matchingPracticalForms.forEach((f) => {
+      if (selectedDeptId !== 'ALL' && f.departmentId !== selectedDeptId) return;
+      if (selectedSubjectType !== 'ALL' && (f.subjectType || 'MJC') !== selectedSubjectType) return;
+      set.add(formatPracticalPaperLabel(f.subjectType || 'MJC', f.paperName));
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  }, [exportType, matchingPracticalForms, selectedDeptId, selectedSubjectType]);
+
   const filteredPracticalRecords = useMemo(() => {
     if (exportType !== 'practical' || !selectedSession || !selectedSemester) return [];
     return generateExportRecords(forms, departments, subjects, enrollmentsMap, marksMap, {
@@ -250,6 +263,7 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
       practicalSubject: selectedPracticalSubject,
       inchargeName: selectedIncharge,
       subjectType: selectedSubjectType,
+      paperLabel: selectedPaperLabel,
       practicalFormId: selectedFormId,
       marksStatus,
       searchQuery,
@@ -267,6 +281,7 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
     selectedPracticalSubject,
     selectedIncharge,
     selectedSubjectType,
+    selectedPaperLabel,
     selectedFormId,
     marksStatus,
     searchQuery,
@@ -460,6 +475,7 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
                   setExportType(opt.id);
                   setNotice(null);
                   setSelectedSubjectType('ALL');
+                  setSelectedPaperLabel('ALL');
                   setSelectedFormId('ALL');
                 }}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
@@ -480,7 +496,11 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
             <label className="block text-slate-400 mb-1 font-semibold">Academic Session</label>
             <select
               value={selectedSession}
-              onChange={(e) => setSelectedSession(e.target.value)}
+              onChange={(e) => {
+                setSelectedSession(e.target.value);
+                setSelectedPaperLabel('ALL');
+                setSelectedFormId('ALL');
+              }}
               className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
             >
               <option value="">-- Choose Session --</option>
@@ -495,7 +515,11 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
             <label className="block text-slate-400 mb-1 font-semibold">Semester</label>
             <select
               value={selectedSemester}
-              onChange={(e) => setSelectedSemester(e.target.value)}
+              onChange={(e) => {
+                setSelectedSemester(e.target.value);
+                setSelectedPaperLabel('ALL');
+                setSelectedFormId('ALL');
+              }}
               className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
             >
               <option value="">-- Choose Semester --</option>
@@ -559,7 +583,10 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
               <label className="block text-slate-400 mb-1 font-semibold">Subject Type</label>
               <select
                 value={selectedSubjectType}
-                onChange={(e) => setSelectedSubjectType(e.target.value)}
+                onChange={(e) => {
+                  setSelectedSubjectType(e.target.value);
+                  setSelectedPaperLabel('ALL');
+                }}
                 className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
               >
                 <option value="ALL">All Subject Types</option>
@@ -572,6 +599,25 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
 
           {exportType === 'practical' && (
             <>
+              <div>
+                <label className="block text-slate-400 mb-1 font-semibold">
+                  Paper Type (MJC 5, MJC 6...)
+                </label>
+                <select
+                  value={selectedPaperLabel}
+                  onChange={(e) => {
+                    setSelectedPaperLabel(e.target.value);
+                    setSelectedFormId('ALL');
+                  }}
+                  className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
+                >
+                  <option value="ALL">All Papers</option>
+                  {paperLabelOptions.map((pl) => (
+                    <option key={pl} value={pl}>{pl}</option>
+                  ))}
+                </select>
+              </div>
+
               <div>
                 <label className="block text-slate-400 mb-1 font-semibold">Practical Subject</label>
                 <select
@@ -608,11 +654,23 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
                   className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
                 >
                   <option value="ALL">All Examination Forms</option>
-                  {matchingPracticalForms.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.paperName || f.subjectCode}: {f.title}
-                    </option>
-                  ))}
+                  {matchingPracticalForms
+                    .filter((f) => {
+                      if (selectedDeptId !== 'ALL' && f.departmentId !== selectedDeptId) return false;
+                      if (selectedSubjectType !== 'ALL' && (f.subjectType || 'MJC') !== selectedSubjectType) return false;
+                      if (
+                        selectedPaperLabel !== 'ALL' &&
+                        formatPracticalPaperLabel(f.subjectType || 'MJC', f.paperName) !== selectedPaperLabel
+                      ) {
+                        return false;
+                      }
+                      return true;
+                    })
+                    .map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {formatPracticalPaperLabel(f.subjectType || 'MJC', f.paperName)}: {f.title}
+                      </option>
+                    ))}
                 </select>
               </div>
             </>
@@ -756,7 +814,9 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
                       <td className="py-2 px-3 text-center font-mono text-slate-500">{idx + 1}</td>
                       <td className="py-2 px-3 text-slate-300">{r.departmentName}</td>
                       <td className="py-2 px-3 font-semibold text-blue-400">{r.practicalSubject}</td>
-                      <td className="py-2 px-3 text-center font-mono text-slate-300">{r.paper}</td>
+                      <td className="py-2 px-3 text-center font-mono text-slate-300">
+                        {formatPracticalPaperLabel(r.subjectType, r.paper)}
+                      </td>
                       <td className="py-2 px-3 font-mono font-bold text-slate-100">{r.rollNumber}</td>
                       <td className="py-2 px-3 text-slate-100">{r.studentName}</td>
                       <td className="py-2 px-3 text-slate-400">{r.fatherName}</td>
