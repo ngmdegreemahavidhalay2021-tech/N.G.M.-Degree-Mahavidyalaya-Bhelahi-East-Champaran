@@ -47,7 +47,10 @@ import {
   downloadPracticalMarksZip,
   formatPracticalPaperLabel,
   getMainSheetName,
+  getSubjectPaperSheetName,
   OFFICIAL_DEFAULT_COLLEGE_NAME,
+  splitPayloadBySubject,
+  splitPayloadsBySubject,
 } from '../lib/practicalMarksExcel';
 
 interface PracticalMarksGeneratorModuleProps {
@@ -354,6 +357,16 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
     [paperPayloads]
   );
 
+  const selectedSubjectSheets = useMemo(
+    () => (selectedPayload ? splitPayloadBySubject(selectedPayload) : []),
+    [selectedPayload]
+  );
+
+  const totalCombinedSubjectSheets = useMemo(
+    () => splitPayloadsBySubject(nonEmptyPaperPayloads).length,
+    [nonEmptyPaperPayloads]
+  );
+
   // Resolved active paper label (e.g. "MJC 5" or fallback "MJC")
   const activePaperName =
     selectedPayload?.paperName || (selectedPaperFilter !== 'ALL' ? selectedPaperFilter : undefined);
@@ -440,6 +453,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
     try {
       setExportingKey('selected');
       setStatusMessage(null);
+      const sheetCount = splitPayloadBySubject(selectedPayload).length;
       const filename = buildPracticalExportFilename({
         kind: 'SINGLE_CATEGORY',
         category: selectedPayload.category,
@@ -448,10 +462,12 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
         session: selectedPayload.session,
         semester: selectedPayload.semester,
       });
-      await downloadPracticalMarksWorkbook([selectedPayload], filename);
+      await downloadPracticalMarksWorkbook([selectedPayload], filename, {
+        sheetMode: 'subject-paper',
+      });
       setStatusMessage({
         type: 'success',
-        text: `Downloaded ${filename} (${selectedPayload.rows.length} rows, F.M.-${effectiveFullMarks}).`,
+        text: `Downloaded ${filename} — ${sheetCount} separate subject sheet${sheetCount === 1 ? '' : 's'} (${selectedPayload.rows.length} rows, F.M.-${effectiveFullMarks}).`,
       });
     } catch (err: any) {
       setStatusMessage({
@@ -472,6 +488,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
     try {
       setExportingKey(`paper_${paperLabel}`);
       setStatusMessage(null);
+      const sheetCount = splitPayloadBySubject(payload).length;
       const filename = buildPracticalExportFilename({
         kind: 'SINGLE_CATEGORY',
         category: payload.category,
@@ -479,10 +496,12 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
         session: payload.session,
         semester: payload.semester,
       });
-      await downloadPracticalMarksWorkbook([payload], filename);
+      await downloadPracticalMarksWorkbook([payload], filename, {
+        sheetMode: 'subject-paper',
+      });
       setStatusMessage({
         type: 'success',
-        text: `Downloaded ${filename} (${payload.rows.length} rows, F.M.-${effectiveFullMarks}).`,
+        text: `Downloaded ${filename} — ${sheetCount} separate subject sheet${sheetCount === 1 ? '' : 's'} (${payload.rows.length} rows, F.M.-${effectiveFullMarks}).`,
       });
     } catch (err: any) {
       setStatusMessage({
@@ -499,15 +518,18 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
     try {
       setExportingKey('all_combined');
       setStatusMessage(null);
+      const sheetCount = splitPayloadsBySubject(nonEmptyPaperPayloads).length;
       const filename = buildPracticalExportFilename({
         kind: 'ALL_COMBINED',
         session: selectedSession,
         semester: selectedSemester,
       });
-      await downloadPracticalMarksWorkbook(nonEmptyPaperPayloads, filename);
+      await downloadPracticalMarksWorkbook(nonEmptyPaperPayloads, filename, {
+        sheetMode: 'subject-paper',
+      });
       setStatusMessage({
         type: 'success',
-        text: `Downloaded ${filename} with ${nonEmptyPaperPayloads.length} separate paper worksheet(s).`,
+        text: `Downloaded ${filename} with ${sheetCount} separate subject & paper sheet${sheetCount === 1 ? '' : 's'}.`,
       });
     } catch (err: any) {
       setStatusMessage({
@@ -527,11 +549,12 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
       await downloadPracticalMarksZip(
         nonEmptyPaperPayloads,
         selectedSession,
-        selectedSemester
+        selectedSemester,
+        { sheetMode: 'subject-paper' }
       );
       setStatusMessage({
         type: 'success',
-        text: `Downloaded ZIP archive containing ${nonEmptyPaperPayloads.length} separate paper Excel file(s).`,
+        text: `Downloaded ZIP archive containing ${nonEmptyPaperPayloads.length} paper workbook(s), each split sheet-by-sheet per subject.`,
       });
     } catch (err: any) {
       setStatusMessage({
@@ -856,10 +879,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                   </label>
                   <select
                     value={selectedSubject}
-                    onChange={(e) => {
-                      setSelectedSubject(e.target.value);
-                      setSelectedPaperFilter('ALL');
-                    }}
+                    onChange={(e) => setSelectedSubject(e.target.value)}
                     disabled={availableSubjects.length === 0}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-blue-500 disabled:opacity-60"
                   >
@@ -881,7 +901,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                       Paper ({activeCategoryDisplay}) *
                     </label>
                     <span className="text-[10px] text-slate-400">
-                      Each paper exports separately with its own heading
+                      1 Excel file with separate printable sheet per subject (no mixing)
                     </span>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -953,14 +973,13 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                   </div>
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Heading:{' '}
-                  <code className="text-blue-400 font-mono">
-                    Subject : {activePaperLabel} (Practical)
-                  </code>{' '}
-                  &bull; Worksheet:{' '}
+                  Tab format:{' '}
                   <code className="text-emerald-400 font-mono">
-                    {getMainSheetName(selectedCategory, effectiveFullMarks, activePaperName)}
-                  </code>
+                    {selectedSubject !== 'ALL'
+                      ? getSubjectPaperSheetName(selectedCategory, activePaperName, selectedSubject)
+                      : `SUBJECT (${activePaperLabel})`}
+                  </code>{' '}
+                  &bull; {selectedSubjectSheets.length || 0} printable sheet{selectedSubjectSheets.length === 1 ? '' : 's'} (1 per subject)
                 </p>
               </div>
 
@@ -1323,14 +1342,23 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
               ) : (
                 <FileSpreadsheet className="w-4 h-4" />
               )}
-              <span>Generate {activePaperLabel} Practical Marks File</span>
+              <span>
+                Download {activePaperLabel} Excel (
+                {selectedSubjectSheets.length} Subject Sheet
+                {selectedSubjectSheets.length === 1 ? '' : 's'})
+              </span>
             </button>
+
+            <p className="text-[10px] text-slate-400 text-center">
+              Har subject apni alag printable A4 sheet tab me aayega — seedhe print karke department ko handover karein.
+            </p>
 
             {/* Quick per-paper export buttons (e.g. MJC 5 File, MJC 6 File, MJC 7 File, MIC 7 File) */}
             {paperPayloads.length > 0 && (
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {paperPayloads.map(({ opt, payload }) => {
                   const count = payload.rows.length;
+                  const subjCount = splitPayloadBySubject(payload).length;
                   return (
                     <button
                       key={`${opt.category}::${opt.paperName || 'NONE'}`}
@@ -1341,7 +1369,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                     >
                       <span>{opt.paperLabel} File</span>
                       <span className="text-[10px] font-mono text-slate-400">
-                        {count} rows
+                        {subjCount} sheet{subjCount === 1 ? '' : 's'} · {count} rows
                       </span>
                     </button>
                   );
@@ -1365,7 +1393,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                 ) : (
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                 )}
-                <span>All Papers ({nonEmptyPaperPayloads.length} Tabs .xlsx)</span>
+                <span>All Papers ({totalCombinedSubjectSheets} Sheet{totalCombinedSubjectSheets === 1 ? '' : 's'} .xlsx)</span>
               </button>
 
               <button
@@ -1383,7 +1411,7 @@ export const PracticalMarksGeneratorModule: React.FC<PracticalMarksGeneratorModu
                 ) : (
                   <Archive className="w-3.5 h-3.5" />
                 )}
-                <span>ZIP ({nonEmptyPaperPayloads.length} Separate Files)</span>
+                <span>ZIP ({nonEmptyPaperPayloads.length} Paper Files)</span>
               </button>
             </div>
           </div>

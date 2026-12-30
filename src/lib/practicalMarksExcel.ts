@@ -36,6 +36,8 @@ export function formatPracticalPaperLabel(category: SubjectType, paperName?: str
   return `${cleanCat} ${cleanPaper}`;
 }
 
+export type PracticalSheetMode = 'paper' | 'subject-paper';
+
 export function getMainSheetName(category: SubjectType, fullMarks: number, paperName?: string): string {
   const fmLabel = Number.isInteger(fullMarks) ? String(fullMarks) : String(fullMarks);
   const cleanPaper = String(paperName || '').trim().replace(/\s+/g, ' ').toUpperCase();
@@ -55,7 +57,85 @@ export function getMainSheetName(category: SubjectType, fullMarks: number, paper
   return `${prefix} Pr_${fmLabel}`.slice(0, 31);
 }
 
-export function buildPracticalSheetHeaders(payload: PracticalCategorySheetPayload) {
+export function getSubjectPaperSheetName(
+  category: SubjectType,
+  paperName?: string | null,
+  subjectTitle?: string | null
+): string {
+  const paperLabel = formatPracticalPaperLabel(category, paperName);
+  const cleanSubj = String(subjectTitle || '').trim().replace(/\s+/g, ' ').toUpperCase();
+  if (!cleanSubj) return paperLabel.slice(0, 31);
+  const suffix = ` (${paperLabel})`;
+  if (cleanSubj.length + suffix.length <= 31) {
+    return `${cleanSubj}${suffix}`;
+  }
+  const maxSubjLen = Math.max(1, 31 - suffix.length);
+  return `${cleanSubj.slice(0, maxSubjLen).trim()}${suffix}`.slice(0, 31);
+}
+
+export interface PracticalSubjectSplitPayload {
+  payload: PracticalCategorySheetPayload;
+  subjectTitle: string;
+}
+
+export function splitPayloadBySubject(
+  payload: PracticalCategorySheetPayload
+): PracticalSubjectSplitPayload[] {
+  if (!payload || payload.rows.length === 0) return [];
+  const grouped = new Map<string, PracticalCategorySheetPayload['rows']>();
+  for (const row of payload.rows) {
+    const key = String(row.subject || 'UNASSIGNED').trim().replace(/\s+/g, ' ').toUpperCase() || 'UNASSIGNED';
+    const list = grouped.get(key);
+    if (list) list.push(row);
+    else grouped.set(key, [row]);
+  }
+  const sortedSubjects = Array.from(grouped.keys()).sort((a, b) =>
+    a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
+  );
+  return sortedSubjects.map((subjectTitle) => {
+    const rows = grouped.get(subjectTitle) || [];
+    const presentMarksCount = rows.filter((r) => r.status === 'PRESENT').length;
+    const absentCount = rows.filter((r) => r.status === 'ABSENT').length;
+    const missingStudents = rows.filter((r) => r.status === 'MISSING');
+    const exceedsFmStudents = rows.filter((r) => r.exceedsFm);
+    const invalidMarksStudents = rows.filter((r) => r.isInvalid);
+    return {
+      subjectTitle,
+      payload: {
+        ...payload,
+        rows,
+        summary: {
+          ...payload.summary,
+          totalStudents: rows.length,
+          marksAvailable: presentMarksCount + absentCount,
+          presentMarksCount,
+          absentCount,
+          missingMarksCount: missingStudents.length,
+          exceedsFmStudents,
+          invalidMarksStudents,
+          missingStudents,
+          hasBlockingErrors: exceedsFmStudents.length > 0 || invalidMarksStudents.length > 0,
+        },
+      },
+    };
+  });
+}
+
+export function splitPayloadsBySubject(
+  payloads: PracticalCategorySheetPayload[]
+): PracticalSubjectSplitPayload[] {
+  const result: PracticalSubjectSplitPayload[] = [];
+  for (const p of payloads) {
+    if (p.rows.length === 0) continue;
+    result.push(...splitPayloadBySubject(p));
+  }
+  return result;
+}
+
+export function buildPracticalSheetHeaders(
+  payload: PracticalCategorySheetPayload,
+  subjectTitle?: string
+) {
   const ordSem = formatOrdinalSemesterForPracticalSheet(payload.semester);
   const fmLabel = Number.isInteger(payload.fullMarks)
     ? String(payload.fullMarks)
@@ -63,13 +143,20 @@ export function buildPracticalSheetHeaders(payload: PracticalCategorySheetPayloa
   const college = (payload.collegeName || OFFICIAL_DEFAULT_COLLEGE_NAME).trim().toUpperCase();
   const hasSpecificPaper = Boolean(String(payload.paperName || '').trim());
   const paperLabel = formatPracticalPaperLabel(payload.category, payload.paperName);
+  const cleanSubj = String(subjectTitle || '').trim().toUpperCase();
 
   return {
     row1: UNIVERSITY_HEADING,
     row2: `Name of the Examination:- UG ${ordSem} Sem. (${payload.session}) under the CBCS Programme.`,
     row3: `College Name :- ${college}`,
-    row4: hasSpecificPaper ? `Practical Marks (${paperLabel})` : 'Practical Marks',
-    col1Header: `Subject : ${paperLabel} (Practical)`,
+    row4: cleanSubj
+      ? `Practical Marks — ${paperLabel} (${cleanSubj})`
+      : hasSpecificPaper
+        ? `Practical Marks (${paperLabel})`
+        : 'Practical Marks',
+    col1Header: cleanSubj
+      ? `Subject : ${cleanSubj} — ${paperLabel} (Practical)`
+      : `Subject : ${paperLabel} (Practical)`,
     col2Header: 'Roll No.',
     col3Header: `Marks Obtained (F.M.-${fmLabel})`,
   };
@@ -99,13 +186,16 @@ const THIN_BORDER: Partial<ExcelJS.Borders> = {
 function appendOfficialPracticalWorksheet(
   workbook: ExcelJS.Workbook,
   payload: PracticalCategorySheetPayload,
-  usedNames: Set<string>
+  usedNames: Set<string>,
+  subjectTitle?: string
 ) {
   const sheetName = sanitizeSheetNameUnique(
-    getMainSheetName(payload.category, payload.fullMarks, payload.paperName),
+    subjectTitle
+      ? getSubjectPaperSheetName(payload.category, payload.paperName, subjectTitle)
+      : getMainSheetName(payload.category, payload.fullMarks, payload.paperName),
     usedNames
   );
-  const headers = buildPracticalSheetHeaders(payload);
+  const headers = buildPracticalSheetHeaders(payload, subjectTitle);
 
   const ws = workbook.addWorksheet(sheetName, {
     pageSetup: {
@@ -231,12 +321,14 @@ function appendOfficialPracticalWorksheet(
 }
 
 /**
- * Builds an Excel (.xlsx) workbook buffer from one or more non-empty category payloads
- * containing only Official Practical Marks sheets (Major / Minor / MDC).
- * Never creates empty category worksheets.
+ * Builds an Excel (.xlsx) workbook buffer from one or more non-empty category payloads.
+ * When options.sheetMode === 'subject-paper', creates ONE separate A4 printable worksheet
+ * tab per (Subject, Paper) — e.g. "PHYSICS (MJC 5)", "CHEMISTRY (MJC 5)" — so sheets can
+ * be printed directly and handed over department-by-department without mixing papers.
  */
 export async function buildPracticalMarksWorkbookBuffer(
-  payloads: PracticalCategorySheetPayload[]
+  payloads: PracticalCategorySheetPayload[],
+  options?: { sheetMode?: PracticalSheetMode }
 ): Promise<Uint8Array> {
   const nonEmpty = payloads.filter((p) => p.rows.length > 0);
   if (nonEmpty.length === 0) {
@@ -248,7 +340,14 @@ export async function buildPracticalMarksWorkbookBuffer(
   workbook.created = new Date();
   const usedNames = new Set<string>();
 
-  nonEmpty.forEach((p) => appendOfficialPracticalWorksheet(workbook, p, usedNames));
+  if (options?.sheetMode === 'subject-paper') {
+    const splits = splitPayloadsBySubject(nonEmpty);
+    splits.forEach((s) =>
+      appendOfficialPracticalWorksheet(workbook, s.payload, usedNames, s.subjectTitle)
+    );
+  } else {
+    nonEmpty.forEach((p) => appendOfficialPracticalWorksheet(workbook, p, usedNames));
+  }
 
   const arrayBuffer = await workbook.xlsx.writeBuffer();
   return new Uint8Array(arrayBuffer as ArrayBuffer);
@@ -308,9 +407,10 @@ function triggerBrowserDownload(bytes: Uint8Array, mimeType: string, filename: s
 
 export async function downloadPracticalMarksWorkbook(
   payloads: PracticalCategorySheetPayload[],
-  filename: string
+  filename: string,
+  options?: { sheetMode?: PracticalSheetMode }
 ): Promise<void> {
-  const bytes = await buildPracticalMarksWorkbookBuffer(payloads);
+  const bytes = await buildPracticalMarksWorkbookBuffer(payloads, options);
   triggerBrowserDownload(
     bytes,
     'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -319,7 +419,8 @@ export async function downloadPracticalMarksWorkbook(
 }
 
 export async function buildPracticalMarksZipBuffer(
-  payloads: PracticalCategorySheetPayload[]
+  payloads: PracticalCategorySheetPayload[],
+  options?: { sheetMode?: PracticalSheetMode }
 ): Promise<Uint8Array> {
   const nonEmpty = payloads.filter((p) => p.rows.length > 0);
   if (nonEmpty.length === 0) {
@@ -329,7 +430,7 @@ export async function buildPracticalMarksZipBuffer(
   const zip = new JSZip();
   const usedFileNames = new Set<string>();
   for (const p of nonEmpty) {
-    const fileBytes = await buildPracticalMarksWorkbookBuffer([p]);
+    const fileBytes = await buildPracticalMarksWorkbookBuffer([p], options);
     let fileName = buildPracticalExportFilename({
       kind: 'SINGLE_CATEGORY',
       category: p.category,
@@ -353,9 +454,10 @@ export async function buildPracticalMarksZipBuffer(
 export async function downloadPracticalMarksZip(
   payloads: PracticalCategorySheetPayload[],
   session: string,
-  semester: string
+  semester: string,
+  options?: { sheetMode?: PracticalSheetMode }
 ): Promise<void> {
-  const bytes = await buildPracticalMarksZipBuffer(payloads);
+  const bytes = await buildPracticalMarksZipBuffer(payloads, options);
   const filename = buildPracticalExportFilename({
     kind: 'ZIP_ARCHIVE',
     session,

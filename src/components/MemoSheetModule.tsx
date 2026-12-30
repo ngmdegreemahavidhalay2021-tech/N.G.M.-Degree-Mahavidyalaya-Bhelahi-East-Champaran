@@ -158,18 +158,34 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
         );
         if (!mounted) return;
         setAvailableSubjects(list);
-        setPaperChipFilter('ALL');
 
-        // Preserve current selection if still present, else choose first with students
-        const currentStillExists = list.some((s) => s.key === selectedKey);
+        // Compute distinct papers & default to the first paper (e.g. MJC 5) so papers never accidentally mix
+        const paperSet = new Set<string>();
+        list.forEach((s) => {
+          if (s.paperName) paperSet.add(s.paperName);
+        });
+        const sortedPapers = Array.from(paperSet).sort((a, b) =>
+          a.localeCompare(b, undefined, { numeric: true })
+        );
+        const defaultPaper = sortedPapers.length > 0 ? sortedPapers[0] : 'ALL';
+        setPaperChipFilter(defaultPaper);
+
+        const scopedList =
+          defaultPaper === 'ALL'
+            ? list
+            : list.filter((s) => s.paperName === defaultPaper);
+
+        // Preserve current selection if still present in scoped paper, else choose first with students
+        const currentStillExists = scopedList.some((s) => s.key === selectedKey);
         const nextKey = currentStillExists
           ? selectedKey
-          : (list.find((s) => s.studentCount > 0)?.key || list[0]?.key || '');
+          : (scopedList.find((s) => s.studentCount > 0)?.key || scopedList[0]?.key || list[0]?.key || '');
         setSelectedKey(nextKey);
 
-        // Default batch selection to all form-backed items with students
+        // Default batch selection strictly to the active paper's items with students
         const itemsWithStudents = list.filter((s) => s.studentCount > 0);
-        setBatchSelectedKeys(itemsWithStudents.map((s) => s.key));
+        const scopedWithStudents = scopedList.filter((s) => s.studentCount > 0);
+        setBatchSelectedKeys(scopedWithStudents.map((s) => s.key));
 
         // Preload saved configs so readiness badges are accurate
         const configEntries = await Promise.all(
@@ -500,7 +516,9 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
     }
   };
 
-  const buildBatchSheets = async (): Promise<MemoSheetData[] | null> => {
+  const buildBatchSheets = async (
+    explicitItems?: MemoSubjectOption[]
+  ): Promise<MemoSheetData[] | null> => {
     if (!selectedSession || !selectedSemester || !selectedCategory) {
       setStatusMessage({
         type: 'error',
@@ -509,7 +527,11 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
       return null;
     }
 
-    if (batchSelectedKeys.length === 0) {
+    const selectedItems =
+      explicitItems ??
+      availableSubjects.filter((item) => batchSelectedKeys.includes(item.key));
+
+    if (selectedItems.length === 0) {
       setStatusMessage({
         type: 'error',
         text: 'Select at least one paper sheet in the list for batch export/print.',
@@ -520,8 +542,6 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
     const sheets: MemoSheetData[] = [];
     const incompleteLabels: string[] = [];
     const emptyLabels: string[] = [];
-
-    const selectedItems = availableSubjects.filter((item) => batchSelectedKeys.includes(item.key));
 
     for (const item of selectedItems) {
       const label = `${item.subject} (${formatMemoPaperLabel(selectedCategory, item.paperName)})`;
@@ -613,15 +633,30 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
     return sheets;
   };
 
-  const handleBatchExcelExport = async () => {
+  const buildBatchExcelFilename = (paperTag?: string): string => {
+    const safePaper = (paperTag || selectedCategory || 'Memo')
+      .trim()
+      .replace(/[^A-Z0-9_-]/gi, '_');
+    const safeSess = (selectedSession || 'Session').trim().replace(/\s+/g, '-');
+    const safeSem = (selectedSemester || 'Semester').trim().replace(/\s+/g, '-');
+    return `Memo_${safePaper}_${safeSess}_${safeSem}.xlsx`;
+  };
+
+  const handleBatchExcelExport = async (explicitItems?: MemoSubjectOption[], labelOverride?: string) => {
     try {
       setExporting('batch-excel');
-      const sheets = await buildBatchSheets();
+      const sheets = await buildBatchSheets(explicitItems);
       if (!sheets) return;
-      await exportMemoSheetsToExcel(sheets);
+      const filename = buildBatchExcelFilename(
+        labelOverride ||
+          (paperChipFilter !== 'ALL'
+            ? formatMemoPaperLabel(selectedCategory, paperChipFilter)
+            : `${selectedCategory}_All`)
+      );
+      await exportMemoSheetsToExcel(sheets, filename);
       setStatusMessage({
         type: 'success',
-        text: `Downloaded Excel workbook with ${sheets.length} separate subject worksheet${sheets.length > 1 ? 's' : ''}.`,
+        text: `Downloaded ${filename} with ${sheets.length} separate subject worksheet${sheets.length > 1 ? 's' : ''}.`,
       });
     } catch (err: any) {
       setStatusMessage({
@@ -633,10 +668,10 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
     }
   };
 
-  const handleBatchPDFExport = async () => {
+  const handleBatchPDFExport = async (explicitItems?: MemoSubjectOption[]) => {
     try {
       setExporting('batch-pdf');
-      const sheets = await buildBatchSheets();
+      const sheets = await buildBatchSheets(explicitItems);
       if (!sheets) return;
       exportMemoSheetsToPDF(sheets);
       setStatusMessage({
@@ -653,10 +688,10 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
     }
   };
 
-  const handleBatchPrint = async () => {
+  const handleBatchPrint = async (explicitItems?: MemoSubjectOption[]) => {
     try {
       setExporting('batch-print');
-      const sheets = await buildBatchSheets();
+      const sheets = await buildBatchSheets(explicitItems);
       if (!sheets) return;
       printMemoSheets(sheets);
     } finally {
@@ -678,15 +713,40 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
     return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   }, [availableSubjects]);
 
-  const subjectsWithStudents = useMemo(
+  const activePaperFilterLabel = useMemo(
+    () =>
+      paperChipFilter === 'ALL'
+        ? selectedCategory
+        : formatMemoPaperLabel(selectedCategory, paperChipFilter),
+    [paperChipFilter, selectedCategory]
+  );
+
+  const filteredDropdownSubjects = useMemo(
     () =>
       availableSubjects.filter(
-        (s) =>
-          s.studentCount > 0 &&
-          (paperChipFilter === 'ALL' || s.paperName === paperChipFilter)
+        (s) => paperChipFilter === 'ALL' || s.paperName === paperChipFilter
       ),
     [availableSubjects, paperChipFilter]
   );
+
+  const subjectsWithStudents = useMemo(
+    () => filteredDropdownSubjects.filter((s) => s.studentCount > 0),
+    [filteredDropdownSubjects]
+  );
+
+  const handleSelectPaperFilter = (paper: string) => {
+    setPaperChipFilter(paper);
+    const scoped =
+      paper === 'ALL'
+        ? availableSubjects
+        : availableSubjects.filter((s) => s.paperName === paper);
+    const scopedWithStudents = scoped.filter((s) => s.studentCount > 0);
+    setBatchSelectedKeys(scopedWithStudents.map((s) => s.key));
+    if (!scoped.some((s) => s.key === selectedKey)) {
+      const next = scopedWithStudents[0]?.key || scoped[0]?.key || '';
+      setSelectedKey(next);
+    }
+  };
 
   const handleRefreshRoster = async () => {
     if (!selectedSession || !selectedSemester || !selectedCategory) return;
@@ -859,11 +919,63 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
                 </div>
               </div>
 
-              {/* Row 2: Subject & Paper (Strictly Form-Created), Column Count */}
+              {/* Paper / Subject Type selector (keeps MJC 5, MJC 6 separate!) */}
+              {uniquePapers.length > 0 && (
+                <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-slate-300 font-semibold text-[11px] uppercase tracking-wider">
+                      Subject Type / Paper ({selectedCategory}) *
+                    </label>
+                    <span className="text-[10px] text-slate-400">
+                      Pick a paper (e.g. MJC 5) so papers never mix
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {uniquePapers.map((p) => {
+                      const count = availableSubjects.filter(
+                        (s) => s.paperName === p && s.studentCount > 0
+                      ).length;
+                      const label = formatMemoPaperLabel(selectedCategory, p);
+                      return (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => handleSelectPaperFilter(p)}
+                          className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                            paperChipFilter === p
+                              ? 'bg-blue-600 text-white border-blue-500 shadow-sm'
+                              : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-blue-500/60'
+                          }`}
+                        >
+                          {label}{' '}
+                          <span className="font-mono text-[10px] opacity-80">
+                            ({count})
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {uniquePapers.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectPaperFilter('ALL')}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                          paperChipFilter === 'ALL'
+                            ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                            : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                        }`}
+                      >
+                        All Papers
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Row 2: Subject & Paper (Filtered by chosen Paper), Column Count */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div className="sm:col-span-2">
                   <label className="block text-slate-400 mb-1 font-semibold">
-                    Practical Subject &amp; Paper (Created Forms Only) *
+                    Practical Subject ({activePaperFilterLabel}) *
                   </label>
                   <select
                     value={selectedKey}
@@ -874,11 +986,11 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
                     <option value="">
                       {loadingSubjects
                         ? 'Loading created practical forms...'
-                        : availableSubjects.length === 0
+                        : filteredDropdownSubjects.length === 0
                           ? 'No Practical Forms Created'
-                          : 'Select Subject & Paper'}
+                          : 'Select Subject'}
                     </option>
-                    {availableSubjects.map((opt) => (
+                    {filteredDropdownSubjects.map((opt) => (
                       <option key={opt.key} value={opt.key}>
                         {opt.subject} — {formatMemoPaperLabel(selectedCategory, opt.paperName)} ({opt.studentCount} Students)
                       </option>
@@ -1057,7 +1169,7 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
             <div className="flex items-center justify-between border-b border-slate-800 pb-3">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
                 <Users className="w-4 h-4 text-emerald-400" />
-                2. Created Form Sheets ({selectedCategory})
+                2. {activePaperFilterLabel} Sheets ({subjectsWithStudents.length})
               </h3>
               {subjectsWithStudents.length > 0 && (
                 <div className="flex items-center gap-2 text-[11px]">
@@ -1085,36 +1197,6 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
                 </div>
               )}
             </div>
-
-            {uniquePapers.length > 1 && (
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setPaperChipFilter('ALL')}
-                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
-                    paperChipFilter === 'ALL'
-                      ? 'bg-blue-600 text-white border-blue-500'
-                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
-                  }`}
-                >
-                  All Papers
-                </button>
-                {uniquePapers.map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setPaperChipFilter(p)}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
-                      paperChipFilter === p
-                        ? 'bg-blue-600 text-white border-blue-500'
-                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-slate-200'
-                    }`}
-                  >
-                    {p}
-                  </button>
-                ))}
-              </div>
-            )}
 
             {loadingSubjects ? (
               <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-400">
@@ -1249,50 +1331,81 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
               </div>
             </div>
 
-            {availableSubjects.filter((s) => s.studentCount > 0).length > 1 && (
+            {subjectsWithStudents.length > 0 && (
               <div className="space-y-2 pt-2 border-t border-slate-800/80">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Selected Sheets Batch ({batchSelectedKeys.length} Selected)
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-300">
+                    One-Click {activePaperFilterLabel} Handover ({subjectsWithStudents.length} Sheet{subjectsWithStudents.length === 1 ? '' : 's'} — 1 per Subject)
+                  </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
-                    onClick={handleBatchExcelExport}
-                    disabled={exporting !== null || batchSelectedKeys.length === 0}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-semibold bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-45 transition-all cursor-pointer"
+                    onClick={() => handleBatchExcelExport(subjectsWithStudents, activePaperFilterLabel)}
+                    disabled={exporting !== null}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-[11px] font-bold bg-indigo-600 hover:bg-indigo-500 text-white disabled:opacity-45 transition-all cursor-pointer"
                   >
                     {exporting === 'batch-excel' ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <FileSpreadsheet className="w-3.5 h-3.5" />
                     )}
-                    <span>Batch Excel</span>
+                    <span>{activePaperFilterLabel} Excel</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={handleBatchPDFExport}
-                    disabled={exporting !== null || batchSelectedKeys.length === 0}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-semibold bg-purple-600 hover:bg-purple-500 text-white disabled:opacity-45 transition-all cursor-pointer"
+                    onClick={() => handleBatchPDFExport(subjectsWithStudents)}
+                    disabled={exporting !== null}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-[11px] font-bold bg-purple-600 hover:bg-purple-500 text-white disabled:opacity-45 transition-all cursor-pointer"
                   >
                     {exporting === 'batch-pdf' ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
                       <FileDown className="w-3.5 h-3.5" />
                     )}
-                    <span>Batch PDF</span>
+                    <span>{activePaperFilterLabel} PDF</span>
                   </button>
 
                   <button
                     type="button"
-                    onClick={handleBatchPrint}
-                    disabled={exporting !== null || batchSelectedKeys.length === 0}
-                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 disabled:opacity-45 transition-all cursor-pointer"
+                    onClick={() => handleBatchPrint(subjectsWithStudents)}
+                    disabled={exporting !== null}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-[11px] font-bold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 disabled:opacity-45 transition-all cursor-pointer"
                   >
                     <Printer className="w-3.5 h-3.5" />
-                    <span>Print Selected</span>
+                    <span>Print All {activePaperFilterLabel}</span>
                   </button>
                 </div>
+                {batchSelectedKeys.length > 0 && batchSelectedKeys.length < subjectsWithStudents.length && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[10px] text-slate-400">
+                    <span>Only checked ({batchSelectedKeys.length}):</span>
+                    <button
+                      type="button"
+                      onClick={() => handleBatchExcelExport()}
+                      disabled={exporting !== null}
+                      className="underline font-semibold text-indigo-300 hover:text-indigo-200 cursor-pointer"
+                    >
+                      Excel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBatchPDFExport()}
+                      disabled={exporting !== null}
+                      className="underline font-semibold text-purple-300 hover:text-purple-200 cursor-pointer"
+                    >
+                      PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleBatchPrint()}
+                      disabled={exporting !== null}
+                      className="underline font-semibold text-slate-200 hover:text-white cursor-pointer"
+                    >
+                      Print
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
