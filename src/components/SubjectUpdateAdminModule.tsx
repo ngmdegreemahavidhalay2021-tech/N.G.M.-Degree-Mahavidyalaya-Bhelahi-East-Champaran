@@ -251,13 +251,74 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
     return majorSubjects.filter((m) => m.departmentId === newFormDepartmentId);
   }, [majorSubjects, newFormDepartmentId, showAllDeptsInCreate]);
 
+  const resolveDepartmentIncharge = (
+    deptId: string,
+    deptMajorIds: string[] = [],
+    sessionFilter = newFormSession,
+    semesterFilter = newFormSemester
+  ): { inchargeId: string; inchargeName: string; source: 'incharge' | 'department' | null } => {
+    if (!deptId) return { inchargeId: '', inchargeName: '', source: null };
+    const deptObj = departments.find((d) => d.id === deptId);
+    const deptNameLower = (deptObj?.name || '').trim().toLowerCase();
+    const majorIdSet = new Set(deptMajorIds);
+
+    const activeIncharges = incharges.filter((i) => i.isActive !== false && !i.isRevoked);
+    const matchesDept = (inc: MajorIncharge) => {
+      if (inc.departmentId && inc.departmentId === deptId) return true;
+      if (deptNameLower && (inc.departmentName || '').trim().toLowerCase() === deptNameLower) {
+        return true;
+      }
+      if (majorIdSet.size > 0) {
+        const incMajors = getFormAssignedMajors(inc);
+        return incMajors.some((im) => majorIdSet.has(im.majorSubjectId));
+      }
+      return false;
+    };
+
+    const deptCandidates = activeIncharges.filter(matchesDept);
+    const bestInc =
+      deptCandidates.find(
+        (i) =>
+          sessionFilter &&
+          semesterFilter &&
+          i.session === sessionFilter &&
+          i.semester === semesterFilter
+      ) ||
+      deptCandidates.find((i) => sessionFilter && i.session === sessionFilter) ||
+      deptCandidates[0];
+
+    if (bestInc && bestInc.inchargeName?.trim()) {
+      return {
+        inchargeId: bestInc.id,
+        inchargeName: bestInc.inchargeName.trim(),
+        source: 'incharge',
+      };
+    }
+
+    const deptCoord = (deptObj?.coordinator || '').trim();
+    if (deptCoord) {
+      return { inchargeId: '', inchargeName: deptCoord, source: 'department' };
+    }
+
+    return { inchargeId: '', inchargeName: '', source: null };
+  };
+
   const applyDepartmentSelection = (deptId: string) => {
     setNewFormDepartmentId(deptId);
     setShowAllDeptsInCreate(false);
-    if (deptId) {
-      const deptMajors = majorSubjects.filter((m) => m.departmentId === deptId);
-      setNewFormMajorIds(deptMajors.map((m) => m.id));
+    if (!deptId) {
+      setNewFormInchargeId('');
+      setNewFormInchargeName('');
+      return;
     }
+    const deptMajors = majorSubjects.filter((m) => m.departmentId === deptId);
+    const deptMajorIds = deptMajors.map((m) => m.id);
+    setNewFormMajorIds(deptMajorIds);
+
+    // Auto-fetch incharge from existing MajorIncharge record or Department coordinator
+    const resolved = resolveDepartmentIncharge(deptId, deptMajorIds);
+    setNewFormInchargeId(resolved.inchargeId);
+    setNewFormInchargeName(resolved.inchargeName);
   };
 
   // Rules matching any of the currently selected form's allotted Majors
@@ -336,10 +397,15 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
     setNewFormDepartmentId(form.departmentId || '');
     setShowAllDeptsInCreate(hasMixedDepts);
     setNewFormMajorIds(uniqueIds);
-    setNewFormInchargeId(form.inchargeId || '');
-    setNewFormInchargeName(
-      form.inchargeName && form.inchargeName !== 'Admin Managed' ? form.inchargeName : ''
-    );
+    const existingCleanIncharge =
+      form.inchargeName && form.inchargeName !== 'Admin Managed' ? form.inchargeName.trim() : '';
+    const autoResolved =
+      !existingCleanIncharge && form.departmentId
+        ? resolveDepartmentIncharge(form.departmentId, uniqueIds, form.session, form.semester)
+        : null;
+
+    setNewFormInchargeId(form.inchargeId || autoResolved?.inchargeId || '');
+    setNewFormInchargeName(existingCleanIncharge || autoResolved?.inchargeName || '');
     setNewFormExpiresAt(form.tokenExpiresAt ? form.tokenExpiresAt.slice(0, 10) : '');
     setNewFormRegenerateToken(false);
     setError(null);
@@ -381,8 +447,21 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
         ? `${primaryMajor.subjectName} (${primaryMajor.subjectCode}) Subject Update — ${newFormSemester}`
         : `${chosenMajors.map((m) => m.subjectCode).join(', ')} Subject Update — ${newFormSemester}`;
     const inc = incharges.find((i) => i.id === newFormInchargeId);
+    const deptAuto = selectedDept
+      ? resolveDepartmentIncharge(
+          selectedDept.id,
+          chosenMajors.map((m) => m.id),
+          newFormSession,
+          newFormSemester
+        )
+      : null;
     const resolvedInchargeName =
-      newFormInchargeName.trim() || inc?.inchargeName || 'Admin Managed';
+      newFormInchargeName.trim() ||
+      inc?.inchargeName ||
+      deptAuto?.inchargeName ||
+      selectedDept?.coordinator?.trim() ||
+      'Admin Managed';
+    const resolvedInchargeId = inc?.id || deptAuto?.inchargeId || '';
     const isEditing = Boolean(editingFormId);
 
     try {
@@ -399,7 +478,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
         majorSubjectCode: primaryMajor.subjectCode,
         majorSubjectName: primaryMajor.subjectName,
         assignedMajors,
-        inchargeId: inc?.id || '',
+        inchargeId: resolvedInchargeId,
         inchargeName: resolvedInchargeName,
         isActive: isEditing
           ? forms.find((f) => f.id === editingFormId)?.isActive ?? true
@@ -1389,16 +1468,17 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                   <option value="">-- Choose Department --</option>
                   {departments.map((d) => {
                     const count = mjcCountByDept.get(d.id) || 0;
+                    const coord = (d.coordinator || '').trim();
                     return (
                       <option key={d.id} value={d.id}>
                         {d.code ? `${d.code} — ` : ''}
-                        {d.name} ({count} MJC)
+                        {d.name} ({count} MJC){coord ? ` • ${coord}` : ''}
                       </option>
                     );
                   })}
                 </select>
                 <p className="text-[10px] text-slate-400 mt-1">
-                  Selecting a department automatically selects all its Major (MJC) subjects.
+                  Selecting a department automatically selects its Major (MJC) subjects and fetches the Incharge / Coordinator name from your saved Department record.
                 </p>
               </div>
 
@@ -1473,9 +1553,14 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                     type="text"
                     value={newFormInchargeName}
                     onChange={(e) => setNewFormInchargeName(e.target.value)}
-                    placeholder="Auto-filled or type custom name"
+                    placeholder="Auto-fetched from Department"
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
                   />
+                  {newFormDepartmentId && newFormInchargeName.trim() && (
+                    <p className="text-[10px] text-emerald-400 mt-1">
+                      Auto-filled from department / incharge record (editable if needed).
+                    </p>
+                  )}
                 </div>
               </div>
 
