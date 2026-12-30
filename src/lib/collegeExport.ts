@@ -2,6 +2,7 @@ import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
 import { sanitizeSpreadsheetCell } from './spreadsheetSanitize';
 import { formatPracticalPaperLabel } from './practicalMarksExcel';
+import { isPracticalFormSubjectLocked } from './practicalFormLock';
 import {
   PracticalForm,
   FormEnrollment,
@@ -26,7 +27,7 @@ export interface ExportFilterOptions {
   subjectType?: string;
   paperName?: string;
   paperLabel?: string;
-  marksStatus?: 'ALL' | 'ENTERED' | 'PENDING';
+  marksStatus?: 'ALL' | 'FINAL_SUBMITTED' | 'ENTERED' | 'PENDING';
   searchQuery?: string;
 }
 
@@ -47,6 +48,8 @@ export interface UnifiedExportRecord {
   minPassingMarks: number;
   marksObtained: number | string;
   marksStatus: 'PRESENT' | 'ABSENT' | 'PENDING';
+  isFinalSubmitted?: boolean;
+  submissionStatus?: 'FINAL_SUBMITTED' | 'OPEN';
   resultStatus: 'PASS' | 'FAIL' | 'ABSENT' | 'PENDING';
   remarks: string;
   exportDate: string;
@@ -144,7 +147,17 @@ export function generateExportRecords(
         }
       }
 
+      const matchedAssignment = form.subjectAssignments?.find(
+        (a) => a.subjectName.trim().toUpperCase() === candidateSubject
+      );
+      const isFinalSubmitted = isPracticalFormSubjectLocked(form, {
+        subjectId: enr.subjectId || matchedAssignment?.subjectId,
+        subjectCode: matchedAssignment?.subjectCode,
+        subjectName: candidateSubject,
+      });
+
       // Filter by marks status
+      if (options.marksStatus === 'FINAL_SUBMITTED' && (!isFinalSubmitted || status === 'PENDING')) return;
       if (options.marksStatus === 'ENTERED' && status === 'PENDING') return;
       if (options.marksStatus === 'PENDING' && status !== 'PENDING') return;
 
@@ -163,8 +176,8 @@ export function generateExportRecords(
       const rowSubjType = form.subjectType || 'MJC';
       const rowPaper = form.paperName || form.examName || rowSubjType;
       const rowSubjCode =
-        form.subjectAssignments?.find((a) => a.subjectName.trim().toUpperCase() === candidateSubject)?.subjectCode ||
-        form.subjectCode ||
+        matchedAssignment?.subjectCode ||
+        (candidateSubject === (form.subjectName || '').trim().toUpperCase() ? form.subjectCode : '') ||
         candidateSubject.slice(0, 4);
 
       records.push({
@@ -183,6 +196,8 @@ export function generateExportRecords(
         minPassingMarks: minPass,
         marksObtained: score,
         marksStatus: status,
+        isFinalSubmitted,
+        submissionStatus: isFinalSubmitted ? 'FINAL_SUBMITTED' : 'OPEN',
         resultStatus,
         remarks: markRec?.remarks || '',
         exportDate,

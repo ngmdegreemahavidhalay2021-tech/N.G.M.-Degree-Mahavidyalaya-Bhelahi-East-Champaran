@@ -63,7 +63,7 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
   const [selectedSubjectType, setSelectedSubjectType] = useState('ALL');
   const [selectedPaperLabel, setSelectedPaperLabel] = useState('ALL');
   const [selectedFormId, setSelectedFormId] = useState('ALL');
-  const [marksStatus, setMarksStatus] = useState<'ALL' | 'ENTERED' | 'PENDING'>('ALL');
+  const [marksStatus, setMarksStatus] = useState<'ALL' | 'FINAL_SUBMITTED' | 'ENTERED' | 'PENDING'>('ALL');
   const [subjectUpdateStatus, setSubjectUpdateStatus] = useState<'ALL' | 'submitted' | 'verified' | 'draft' | 'pending'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -477,6 +477,9 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
                   setSelectedSubjectType('ALL');
                   setSelectedPaperLabel('ALL');
                   setSelectedFormId('ALL');
+                  if (opt.id !== 'practical' && marksStatus === 'FINAL_SUBMITTED') {
+                    setMarksStatus('ALL');
+                  }
                 }}
                 className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
                   exportType === opt.id
@@ -571,6 +574,9 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
                 className="w-full px-2.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-blue-500"
               >
                 <option value="ALL">All Statuses</option>
+                {exportType === 'practical' && (
+                  <option value="FINAL_SUBMITTED">Final Submitted (Locked Only)</option>
+                )}
                 <option value="ENTERED">Only Entered / Absent</option>
                 <option value="PENDING">Only Pending</option>
               </select>
@@ -806,6 +812,7 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
                     <th className="py-2.5 px-3">Father's Name</th>
                     <th className="py-2.5 px-3 text-center">Marks</th>
                     <th className="py-2.5 px-3 text-center">Status</th>
+                    <th className="py-2.5 px-3 text-center">Submission</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
@@ -822,6 +829,17 @@ export const ExportCenterModule: React.FC<ExportCenterModuleProps> = ({
                       <td className="py-2 px-3 text-slate-400">{r.fatherName}</td>
                       <td className="py-2 px-3 text-center font-mono font-bold text-emerald-400">{r.marksObtained}</td>
                       <td className="py-2 px-3 text-center text-slate-300">{r.marksStatus}</td>
+                      <td className="py-2 px-3 text-center">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold border ${
+                            r.isFinalSubmitted
+                              ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                              : 'bg-amber-500/10 text-amber-300 border-amber-500/25'
+                          }`}
+                        >
+                          {r.isFinalSubmitted ? 'Final Submitted' : 'Open / Draft'}
+                        </span>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
