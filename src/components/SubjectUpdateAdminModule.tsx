@@ -22,6 +22,9 @@ import {
   FileSpreadsheet,
   Lock,
   Clock,
+  Pencil,
+  Trash2,
+  User,
 } from 'lucide-react';
 import type {
   AcademicSemester,
@@ -49,6 +52,7 @@ import {
   getNepStudentEnrollments,
   getSubjectUpdateForms,
   saveSubjectUpdateForm,
+  deleteSubjectUpdateForm,
   saveSubjectUpdateSelectionsAdmin,
   syncNepStudentEnrollmentsBatch,
   unlockSubjectUpdateFormAdmin,
@@ -91,8 +95,9 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
   const [majorFilter, setMajorFilter] = useState<string>('ALL');
   const [copiedFormId, setCopiedFormId] = useState<string | null>(null);
 
-  // Create Form Modal
+  // Create / Modify Form Modal
   const [showCreateFormModal, setShowCreateFormModal] = useState(false);
+  const [editingFormId, setEditingFormId] = useState<string | null>(null);
   const [newFormTitle, setNewFormTitle] = useState('');
   const [newFormSession, setNewFormSession] = useState('');
   const [newFormSemester, setNewFormSemester] = useState('');
@@ -100,7 +105,9 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
   const [showAllDeptsInCreate, setShowAllDeptsInCreate] = useState(false);
   const [newFormMajorIds, setNewFormMajorIds] = useState<string[]>([]);
   const [newFormInchargeId, setNewFormInchargeId] = useState('');
+  const [newFormInchargeName, setNewFormInchargeName] = useState('');
   const [newFormExpiresAt, setNewFormExpiresAt] = useState('');
+  const [newFormRegenerateToken, setNewFormRegenerateToken] = useState(false);
   const [creatingForm, setCreatingForm] = useState(false);
   const [lastCreatedFormLink, setLastCreatedFormLink] = useState<{
     title: string;
@@ -124,9 +131,11 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
   const [manualSection, setManualSection] = useState('');
   const [syncingStudents, setSyncingStudents] = useState(false);
 
-  // In-app unlock confirmation modal (avoids blocked browser window.confirm in iframes)
+  // In-app unlock & delete confirmation modals (avoids blocked browser window.confirm in iframes)
   const [pendingUnlockForm, setPendingUnlockForm] = useState<NepSubjectUpdateForm | null>(null);
   const [unlockingFormId, setUnlockingFormId] = useState<string | null>(null);
+  const [pendingDeleteForm, setPendingDeleteForm] = useState<NepSubjectUpdateForm | null>(null);
+  const [deletingFormId, setDeletingFormId] = useState<string | null>(null);
   const [showComboImportModal, setShowComboImportModal] = useState(false);
   const [showStudentExcelModal, setShowStudentExcelModal] = useState(false);
   const [subjectTypes, setSubjectTypes] = useState<DynamicSubjectType[]>([]);
@@ -164,7 +173,9 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
       else errors.push(incRes.reason?.message || 'Failed to load Major Incharges.');
       if (formRes.status === 'fulfilled') {
         setForms(formRes.value);
-        if (formRes.value.length > 0 && !formRes.value.some((f) => f.id === selectedFormId)) {
+        if (formRes.value.length === 0) {
+          setSelectedFormId('');
+        } else if (!formRes.value.some((f) => f.id === selectedFormId)) {
           setSelectedFormId(formRes.value[0].id);
         }
       } else {
@@ -280,19 +291,74 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
     return selectedFormMajors.filter((m) => !covered.has(m.majorSubjectCode.toUpperCase()));
   }, [selectedForm, selectedFormMajors, formRules]);
 
+  const openCreateFormModal = () => {
+    setEditingFormId(null);
+    setNewFormTitle('');
+    setNewFormSession('');
+    setNewFormSemester('');
+    setNewFormDepartmentId('');
+    setShowAllDeptsInCreate(false);
+    setNewFormMajorIds([]);
+    setNewFormInchargeId('');
+    setNewFormInchargeName('');
+    setNewFormExpiresAt('');
+    setNewFormRegenerateToken(false);
+    setError(null);
+    setShowCreateFormModal(true);
+  };
+
+  const openEditFormModal = (form: NepSubjectUpdateForm) => {
+    const formMajors = getFormAssignedMajors(form);
+    const matchedMajorIds = formMajors
+      .map((fm) => {
+        const byId = majorSubjects.find((m) => m.id === fm.majorSubjectId);
+        if (byId) return byId.id;
+        return (
+          majorSubjects.find(
+            (m) => m.subjectCode.toUpperCase() === fm.majorSubjectCode.toUpperCase()
+          )?.id || ''
+        );
+      })
+      .filter(Boolean);
+    const uniqueIds = Array.from(new Set(matchedMajorIds));
+    const hasMixedDepts = Boolean(
+      form.departmentId &&
+        uniqueIds.some((id) => {
+          const subj = majorSubjects.find((m) => m.id === id);
+          return subj && subj.departmentId !== form.departmentId;
+        })
+    );
+
+    setEditingFormId(form.id);
+    setNewFormTitle(form.title || '');
+    setNewFormSession(form.session || '');
+    setNewFormSemester(form.semester || '');
+    setNewFormDepartmentId(form.departmentId || '');
+    setShowAllDeptsInCreate(hasMixedDepts);
+    setNewFormMajorIds(uniqueIds);
+    setNewFormInchargeId(form.inchargeId || '');
+    setNewFormInchargeName(
+      form.inchargeName && form.inchargeName !== 'Admin Managed' ? form.inchargeName : ''
+    );
+    setNewFormExpiresAt(form.tokenExpiresAt ? form.tokenExpiresAt.slice(0, 10) : '');
+    setNewFormRegenerateToken(false);
+    setError(null);
+    setShowCreateFormModal(true);
+  };
+
   const handleCreateForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newFormSession) {
-      setError('Please choose a Session to create a Subject Update form.');
+      setError('Please choose a Session for this Subject Update form.');
       return;
     }
     if (!newFormSemester) {
-      setError('Please choose a Semester to create a Subject Update form.');
+      setError('Please choose a Semester for this Subject Update form.');
       return;
     }
     const chosenMajors = majorSubjects.filter((m) => newFormMajorIds.includes(m.id));
     if (chosenMajors.length === 0) {
-      setError('Select at least one Major Subject (MJC) to create a Subject Update form.');
+      setError('Select at least one Major Subject (MJC) for this Subject Update form.');
       return;
     }
     const primaryMajor = chosenMajors[0];
@@ -315,10 +381,15 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
         ? `${primaryMajor.subjectName} (${primaryMajor.subjectCode}) Subject Update — ${newFormSemester}`
         : `${chosenMajors.map((m) => m.subjectCode).join(', ')} Subject Update — ${newFormSemester}`;
     const inc = incharges.find((i) => i.id === newFormInchargeId);
+    const resolvedInchargeName =
+      newFormInchargeName.trim() || inc?.inchargeName || 'Admin Managed';
+    const isEditing = Boolean(editingFormId);
+
     try {
       setCreatingForm(true);
       setError(null);
-      const created = await saveSubjectUpdateForm({
+      const saved = await saveSubjectUpdateForm({
+        ...(editingFormId ? { id: editingFormId } : {}),
         title: newFormTitle.trim() || defaultTitle,
         session: newFormSession,
         semester: newFormSemester,
@@ -328,32 +399,67 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
         majorSubjectCode: primaryMajor.subjectCode,
         majorSubjectName: primaryMajor.subjectName,
         assignedMajors,
-        inchargeId: inc?.id,
-        inchargeName: inc?.inchargeName || 'Admin Managed',
-        isActive: true,
+        inchargeId: inc?.id || '',
+        inchargeName: resolvedInchargeName,
+        isActive: isEditing
+          ? forms.find((f) => f.id === editingFormId)?.isActive ?? true
+          : true,
         tokenExpiresAt: newFormExpiresAt
           ? new Date(`${newFormExpiresAt}T23:59:59`).toISOString()
-          : undefined,
+          : '',
+        ...(isEditing && newFormRegenerateToken ? { regenerateToken: true } : {}),
       });
       const shareUrl = `${window.location.origin}/?mode=subject-update&token=${encodeURIComponent(
-        created.accessToken
+        saved.accessToken
       )}`;
       setShowCreateFormModal(false);
+      setEditingFormId(null);
       setNewFormTitle('');
       setNewFormInchargeId('');
-      setLastCreatedFormLink({
-        title: created.title,
-        url: shareUrl,
-        token: created.accessToken,
-      });
-      setCopiedBanner(false);
-      setSuccessMsg(`Created Subject Update form "${created.title}".`);
+      setNewFormInchargeName('');
+      setNewFormRegenerateToken(false);
+      if (!isEditing || newFormRegenerateToken) {
+        setLastCreatedFormLink({
+          title: saved.title,
+          url: shareUrl,
+          token: saved.accessToken,
+        });
+        setCopiedBanner(false);
+      }
+      setSuccessMsg(
+        isEditing
+          ? `Updated Subject Update form "${saved.title}".`
+          : `Created Subject Update form "${saved.title}".`
+      );
       await loadBase();
-      setSelectedFormId(created.id);
+      setSelectedFormId(saved.id);
     } catch (err: any) {
-      setError(err.message || 'Failed to create Subject Update form.');
+      setError(err.message || `Failed to ${isEditing ? 'update' : 'create'} Subject Update form.`);
     } finally {
       setCreatingForm(false);
+    }
+  };
+
+  const confirmDeleteForm = async () => {
+    if (!pendingDeleteForm) return;
+    const form = pendingDeleteForm;
+    try {
+      setDeletingFormId(form.id);
+      setError(null);
+      await deleteSubjectUpdateForm(form.id);
+      setPendingDeleteForm(null);
+      if (lastCreatedFormLink?.token === form.accessToken) {
+        setLastCreatedFormLink(null);
+      }
+      setSuccessMsg(
+        `Deleted Subject Update form "${form.title}". Student records and saved marks are preserved.`
+      );
+      await loadBase();
+    } catch (err: any) {
+      setPendingDeleteForm(null);
+      setError(err.message || 'Failed to delete Subject Update form.');
+    } finally {
+      setDeletingFormId(null);
     }
   };
 
@@ -757,17 +863,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
           </button>
           <button
             type="button"
-            onClick={() => {
-              setNewFormTitle('');
-              setNewFormSession('');
-              setNewFormSemester('');
-              setNewFormDepartmentId('');
-              setShowAllDeptsInCreate(false);
-              setNewFormMajorIds([]);
-              setNewFormInchargeId('');
-              setError(null);
-              setShowCreateFormModal(true);
-            }}
+            onClick={openCreateFormModal}
             disabled={majorSubjects.length === 0}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/25 disabled:opacity-50 cursor-pointer"
           >
@@ -879,14 +975,45 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                 forms.map((f) => (
                   <option key={f.id} value={f.id}>
                     {f.title} — [{f.session} • {f.semester} • MJC: {formatAssignedMajorCodes(f)}]
+                    {f.inchargeName ? ` — ${f.inchargeName}` : ''}
                   </option>
                 ))
               )}
             </select>
+            {selectedForm && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                <span className="inline-flex items-center gap-1">
+                  <User className="w-3 h-3 text-blue-400" />
+                  <span>
+                    Incharge:{' '}
+                    <strong className="text-slate-200">
+                      {selectedForm.inchargeName || 'Admin Managed'}
+                    </strong>
+                  </span>
+                </span>
+                {selectedForm.tokenExpiresAt && (
+                  <span>
+                    Expires:{' '}
+                    <strong className="text-slate-300 font-mono">
+                      {selectedForm.tokenExpiresAt.slice(0, 10)}
+                    </strong>
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {selectedForm && (
             <div className="flex flex-wrap items-center gap-2 pt-4 lg:pt-5">
+              <button
+                type="button"
+                onClick={() => openEditFormModal(selectedForm)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Edit Form</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => handleCopyLink(selectedForm)}
@@ -897,7 +1024,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                 ) : (
                   <Copy className="w-3.5 h-3.5 text-blue-400" />
                 )}
-                <span>{copiedFormId === selectedForm.id ? 'Copied Link' : 'Copy Incharge Link'}</span>
+                <span>{copiedFormId === selectedForm.id ? 'Copied Link' : 'Copy Link'}</span>
               </button>
 
               <button
@@ -906,7 +1033,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-300 border border-cyan-500/30 cursor-pointer"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
-                <span>Open Scoped Portal</span>
+                <span>Open Portal</span>
               </button>
 
               <button
@@ -915,7 +1042,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/30 cursor-pointer"
               >
                 <Unlock className="w-3.5 h-3.5" />
-                <span>Unlock Form</span>
+                <span>Unlock</span>
               </button>
 
               <button
@@ -923,14 +1050,27 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                 onClick={() => handleToggleFormActive(selectedForm)}
                 className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border cursor-pointer ${
                   selectedForm.isActive && !selectedForm.isRevoked
-                    ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                    ? 'bg-slate-800 text-amber-300 border-amber-500/30 hover:bg-slate-700'
                     : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                 }`}
               >
                 <Ban className="w-3.5 h-3.5" />
                 <span>
-                  {selectedForm.isActive && !selectedForm.isRevoked ? 'Revoke Link' : 'Reactivate Link'}
+                  {selectedForm.isActive && !selectedForm.isRevoked ? 'Revoke' : 'Reactivate'}
                 </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setSuccessMsg(null);
+                  setPendingDeleteForm(selectedForm);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete Form</span>
               </button>
             </div>
           )}
@@ -1167,7 +1307,9 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
             </button>
 
             <h3 className="text-lg font-bold text-slate-100 mb-4">
-              Create Major-wise Subject Update Form
+              {editingFormId
+                ? 'Modify Subject Update Form'
+                : 'Create Major-wise Subject Update Form'}
             </h3>
 
             <form onSubmit={handleCreateForm} className="space-y-3.5">
@@ -1272,10 +1414,10 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                 }
               />
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                    Bind Major Incharge (Optional)
+                    Select Major Incharge (Optional)
                   </label>
                   <select
                     value={newFormInchargeId}
@@ -1284,6 +1426,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                       setNewFormInchargeId(nextIncId);
                       const chosenInc = incharges.find((i) => i.id === nextIncId);
                       if (chosenInc) {
+                        setNewFormInchargeName(chosenInc.inchargeName);
                         const incMajors = getFormAssignedMajors(chosenInc);
                         const matchedIds = incMajors
                           .map((im) => {
@@ -1297,7 +1440,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                             );
                           })
                           .filter(Boolean);
-                        if (matchedIds.length > 0) {
+                        if (matchedIds.length > 0 && !editingFormId) {
                           const uniqueIds = Array.from(new Set(matchedIds));
                           setNewFormMajorIds(uniqueIds);
                           if (
@@ -1314,7 +1457,7 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                     }}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
                   >
-                    <option value="">Any / Admin Managed</option>
+                    <option value="">-- Choose Incharge / Custom Name --</option>
                     {incharges.map((inc) => (
                       <option key={inc.id} value={inc.id}>
                         {inc.inchargeName} ({formatAssignedMajorCodes(inc)})
@@ -1322,6 +1465,21 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                     ))}
                   </select>
                 </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                    Incharge / Faculty Name
+                  </label>
+                  <input
+                    type="text"
+                    value={newFormInchargeName}
+                    onChange={(e) => setNewFormInchargeName(e.target.value)}
+                    placeholder="Auto-filled or type custom name"
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
                     Link Expiry (Optional)
@@ -1333,22 +1491,42 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
                   />
                 </div>
+
+                {editingFormId && (
+                  <label className="inline-flex items-center gap-2 px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-[11px] text-amber-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newFormRegenerateToken}
+                      onChange={(e) => setNewFormRegenerateToken(e.target.checked)}
+                    />
+                    <span>Regenerate new shareable link</span>
+                  </label>
+                )}
               </div>
 
               <div className="flex justify-end gap-3 pt-3 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setShowCreateFormModal(false)}
-                  className="px-4 py-2 text-xs text-slate-400 hover:text-slate-200"
+                  onClick={() => {
+                    setShowCreateFormModal(false);
+                    setEditingFormId(null);
+                  }}
+                  className="px-4 py-2 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={creatingForm}
-                  className="px-5 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white"
+                  className="px-5 py-2.5 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white cursor-pointer disabled:opacity-50"
                 >
-                  {creatingForm ? 'Creating...' : 'Create Subject Update Form'}
+                  {creatingForm
+                    ? editingFormId
+                      ? 'Saving...'
+                      : 'Creating...'
+                    : editingFormId
+                    ? 'Save Changes'
+                    : 'Create Subject Update Form'}
                 </button>
               </div>
             </form>
@@ -1744,6 +1922,46 @@ export const SubjectUpdateAdminModule: React.FC<SubjectUpdateAdminModuleProps> =
                 className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer disabled:opacity-50"
               >
                 {unlockingFormId ? 'Unlocking...' : 'Unlock Form'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Confirm Delete Subject Update Form */}
+      {pendingDeleteForm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="relative w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl shadow-2xl p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-400 shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-100">Delete Subject Update Form?</h3>
+                <p className="text-xs text-slate-300 mt-1">
+                  Form: <strong>{pendingDeleteForm.title}</strong>
+                </p>
+                <p className="text-xs text-slate-400 mt-2 leading-relaxed">
+                  Sirf yeh Subject Update form link delete hoga. Student enrollments, saved subjects, aur CIA marks bilkul safe rahenge.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                disabled={Boolean(deletingFormId)}
+                onClick={() => setPendingDeleteForm(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingFormId)}
+                onClick={confirmDeleteForm}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-500 text-white cursor-pointer disabled:opacity-50"
+              >
+                {deletingFormId ? 'Deleting...' : 'Delete Form'}
               </button>
             </div>
           </div>

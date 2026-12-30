@@ -1116,6 +1116,11 @@ export async function createOrUpdateSubjectUpdateFormServer(
       ? `${session} ${semester} - ${assignedMajors.map((m) => m.majorSubjectCode).join(', ')} Subject Update`
       : `${session} ${semester} - ${majorSubjectName} (${majorSubjectCode}) Subject Update`;
 
+  const resolvedInchargeId =
+    input.inchargeId !== undefined
+      ? norm(input.inchargeId)
+      : existing?.inchargeId || '';
+
   const form: NepSubjectUpdateForm = {
     id,
     title: norm(input.title) || defaultTitle,
@@ -1127,7 +1132,7 @@ export async function createOrUpdateSubjectUpdateFormServer(
     majorSubjectCode,
     majorSubjectName,
     assignedMajors,
-    inchargeId: input.inchargeId ?? existing?.inchargeId,
+    inchargeId: resolvedInchargeId || undefined,
     inchargeName,
     inchargeEmail: norm(input.inchargeEmail ?? existing?.inchargeEmail ?? ''),
     accessToken,
@@ -1152,7 +1157,17 @@ export async function createOrUpdateSubjectUpdateFormServer(
   };
 
   const cleanForm = sanitizeFirestoreData(form);
-  await setDoc(doc(db, 'nepSubjectUpdateForms', id), cleanForm, { merge: true });
+  const writePayload = existing
+    ? {
+        ...cleanForm,
+        inchargeId: resolvedInchargeId || '',
+        tokenExpiresAt:
+          input.tokenExpiresAt !== undefined
+            ? input.tokenExpiresAt || ''
+            : existing.tokenExpiresAt || '',
+      }
+    : cleanForm;
+  await setDoc(doc(db, 'nepSubjectUpdateForms', id), writePayload, { merge: true });
   await writeNepActivityLog(
     existing ? 'SUBJECT_UPDATE_FORM_UPDATED' : 'SUBJECT_UPDATE_FORM_CREATED',
     'NepSubjectUpdate',
@@ -1161,6 +1176,30 @@ export async function createOrUpdateSubjectUpdateFormServer(
     performedBy
   );
   return cleanForm;
+}
+
+export async function deleteSubjectUpdateFormServer(
+  formId: string,
+  performedBy: string
+): Promise<void> {
+  const cleanId = norm(formId);
+  if (!cleanId) throw new Error('Subject Update form ID is required.');
+  const db = getDb();
+  const fRef = doc(db, 'nepSubjectUpdateForms', cleanId);
+  const fSnap = await getDoc(fRef);
+  if (!fSnap.exists()) {
+    throw new Error('Subject Update form not found.');
+  }
+  const existing = fSnap.data() as NepSubjectUpdateForm;
+  // Delete only the Subject Update form/link document; never delete student enrollments or marks
+  await deleteDoc(fRef);
+  await writeNepActivityLog(
+    'SUBJECT_UPDATE_FORM_DELETED',
+    'NepSubjectUpdate',
+    cleanId,
+    `Deleted Subject Update form "${existing.title || cleanId}" (${existing.session}, ${existing.semester}). Student records and marks preserved.`,
+    performedBy
+  );
 }
 
 export async function getSubjectUpdatePortalPayloadByTokenServer(token: string) {

@@ -52,6 +52,7 @@ import {
   deleteNepStudentEnrollmentServer,
   listSubjectUpdateFormsServer,
   createOrUpdateSubjectUpdateFormServer,
+  deleteSubjectUpdateFormServer,
   getSubjectUpdatePortalPayloadByTokenServer,
   saveSubjectUpdateSelectionsServer,
   unlockSubjectUpdateFormServer,
@@ -1630,6 +1631,20 @@ apiRouter.post(
       return res.json({ success: true, form });
     } catch (err: any) {
       return res.status(400).json({ error: err?.message || 'Failed to save Subject Update form' });
+    }
+  }
+);
+
+apiRouter.delete(
+  ['/admin/nep/subject-update-forms/:formId', '/api/admin/nep/subject-update-forms/:formId'],
+  async (req: Request, res: Response): Promise<any> => {
+    try {
+      const admin = await requireVerifiedAdmin(req, res);
+      if (!admin) return;
+      await deleteSubjectUpdateFormServer(String(req.params.formId || ''), admin.username);
+      return res.json({ success: true });
+    } catch (err: any) {
+      return res.status(400).json({ error: err?.message || 'Failed to delete Subject Update form' });
     }
   }
 );

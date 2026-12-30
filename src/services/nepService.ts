@@ -297,6 +297,17 @@ export async function saveSubjectUpdateForm(
   return data.form;
 }
 
+export async function deleteSubjectUpdateForm(formId: string): Promise<void> {
+  const res = await adminFetch(
+    `/api/admin/nep/subject-update-forms/${encodeURIComponent(formId)}`,
+    {
+      method: 'DELETE',
+    }
+  );
+  await parseApiJson<{ success: boolean }>(res);
+  invalidateCrossModuleCaches(['subjectUpdate']);
+}
+
 export async function saveSubjectUpdateSelectionsAdmin(
   formId: string,
   actionMode: 'draft' | 'submit' | 'verify',
