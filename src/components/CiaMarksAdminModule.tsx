@@ -18,6 +18,7 @@ import {
   Lock,
   X,
   RefreshCw,
+  Clock,
 } from 'lucide-react';
 import type {
   AcademicSemester,
@@ -98,6 +99,7 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
   const [newMinPassing, setNewMinPassing] = useState(25);
   const [newAllowDecimals, setNewAllowDecimals] = useState(false);
   const [newInchargeId, setNewInchargeId] = useState('');
+  const [newInchargeName, setNewInchargeName] = useState('');
   const [newExpiresAt, setNewExpiresAt] = useState('');
   const [creatingForm, setCreatingForm] = useState(false);
   const [lastCreatedCiaLink, setLastCreatedCiaLink] = useState<{
@@ -217,13 +219,74 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
     return majorSubjects.filter((m) => m.departmentId === newDepartmentId);
   }, [majorSubjects, newDepartmentId, showAllDeptsInCreate]);
 
+  const resolveDepartmentIncharge = (
+    deptId: string,
+    deptMajorIds: string[] = [],
+    sessionFilter = newSession,
+    semesterFilter = newSemester
+  ): { inchargeId: string; inchargeName: string; source: 'incharge' | 'department' | null } => {
+    if (!deptId) return { inchargeId: '', inchargeName: '', source: null };
+    const deptObj = departments.find((d) => d.id === deptId);
+    const deptNameLower = (deptObj?.name || '').trim().toLowerCase();
+    const majorIdSet = new Set(deptMajorIds);
+
+    const activeIncharges = incharges.filter((i) => i.isActive !== false && !i.isRevoked);
+    const matchesDept = (inc: MajorIncharge) => {
+      if (inc.departmentId && inc.departmentId === deptId) return true;
+      if (deptNameLower && (inc.departmentName || '').trim().toLowerCase() === deptNameLower) {
+        return true;
+      }
+      if (majorIdSet.size > 0) {
+        const incMajors = getFormAssignedMajors(inc);
+        return incMajors.some((im) => majorIdSet.has(im.majorSubjectId));
+      }
+      return false;
+    };
+
+    const deptCandidates = activeIncharges.filter(matchesDept);
+    const bestInc =
+      deptCandidates.find(
+        (i) =>
+          sessionFilter &&
+          semesterFilter &&
+          i.session === sessionFilter &&
+          i.semester === semesterFilter
+      ) ||
+      deptCandidates.find((i) => sessionFilter && i.session === sessionFilter) ||
+      deptCandidates[0];
+
+    if (bestInc && bestInc.inchargeName?.trim()) {
+      return {
+        inchargeId: bestInc.id,
+        inchargeName: bestInc.inchargeName.trim(),
+        source: 'incharge',
+      };
+    }
+
+    const deptCoord = (deptObj?.coordinator || '').trim();
+    if (deptCoord) {
+      return { inchargeId: '', inchargeName: deptCoord, source: 'department' };
+    }
+
+    return { inchargeId: '', inchargeName: '', source: null };
+  };
+
   const applyDepartmentSelection = (deptId: string) => {
     setNewDepartmentId(deptId);
     setShowAllDeptsInCreate(false);
-    if (deptId) {
-      const deptMajors = majorSubjects.filter((m) => m.departmentId === deptId);
-      setNewMajorIds(deptMajors.map((m) => m.id));
+    if (!deptId) {
+      setNewInchargeId('');
+      setNewInchargeName('');
+      return;
     }
+    const deptMajors = majorSubjects.filter((m) => m.departmentId === deptId);
+    const deptMajorIds = deptMajors.map((m) => m.id);
+    setNewMajorIds(deptMajorIds);
+
+    // Auto-fetch incharge from existing MajorIncharge record or Department coordinator
+    const resolved = resolveDepartmentIncharge(deptId, deptMajorIds);
+    setNewInchargeId(resolved.inchargeId);
+    setNewInchargeName(resolved.inchargeName);
   };
 
   const selectedForm = portalPayload?.form || forms.find((f) => f.id === selectedFormId) || null;
@@ -266,10 +329,34 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
       : chosenMajors.length === 1
         ? `CIA Marks — ${primaryMajor.subjectName} (${primaryMajor.subjectCode}) • ${newSemester}`
         : `CIA Marks — ${chosenMajors.map((m) => m.subjectCode).join(', ')} • ${newSemester}`;
+    const maxM = Number(newMaxMarks);
+    const minM = Number(newMinPassing);
+    if (!Number.isFinite(maxM) || maxM < 1) {
+      setError('Maximum marks must be at least 1.');
+      return;
+    }
+    if (!Number.isFinite(minM) || minM < 0 || minM > maxM) {
+      setError(`Minimum / pass marks must be between 0 and ${maxM}.`);
+      return;
+    }
     const targetSubj = masterSubjects.find(
       (s) => s.subjectCode.toUpperCase() === newTargetSubjectCode.toUpperCase()
     );
     const inc = incharges.find((i) => i.id === newInchargeId);
+    const deptAuto = selectedDept
+      ? resolveDepartmentIncharge(
+          selectedDept.id,
+          chosenMajors.map((m) => m.id),
+          newSession,
+          newSemester
+        )
+      : null;
+    const resolvedInchargeName =
+      newInchargeName.trim() ||
+      inc?.inchargeName?.trim() ||
+      deptAuto?.inchargeName ||
+      selectedDept?.coordinator?.trim() ||
+      'Admin Managed';
 
     try {
       setCreatingForm(true);
@@ -287,11 +374,11 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
         targetSubjectCode: targetSubj?.subjectCode || undefined,
         targetSubjectName: targetSubj?.subjectName || undefined,
         subjectType: targetSubj?.subjectType || undefined,
-        maxMarks: Number(newMaxMarks),
-        minPassingMarks: Number(newMinPassing),
+        maxMarks: maxM,
+        minPassingMarks: minM,
         allowDecimals: newAllowDecimals,
-        inchargeId: inc?.id,
-        inchargeName: inc?.inchargeName || 'Admin Managed',
+        inchargeId: inc?.id || deptAuto?.inchargeId || undefined,
+        inchargeName: resolvedInchargeName,
         isActive: true,
         tokenExpiresAt: newExpiresAt
           ? new Date(`${newExpiresAt}T23:59:59`).toISOString()
@@ -302,7 +389,10 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
       )}`;
       setShowCreateModal(false);
       setNewTitle('');
+      setNewMaxMarks(29);
+      setNewMinPassing(25);
       setNewInchargeId('');
+      setNewInchargeName('');
       setLastCreatedCiaLink({
         title: created.title,
         url: shareUrl,
@@ -384,6 +474,18 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
     const entries = collectGatedEntries();
     if (entries.length === 0) {
       setError('Enter marks or mark absent on at least one Subject-Update-confirmed entry.');
+      return;
+    }
+    const invalid = entries.find(
+      (e) =>
+        e.isPresent &&
+        e.marksObtained !== null &&
+        (e.marksObtained < 0 || e.marksObtained > selectedForm.maxMarks)
+    );
+    if (invalid) {
+      setError(
+        `Invalid marks for Roll ${invalid.rollNumber} (${invalid.subjectCode}). Enter a number between 0 and ${selectedForm.maxMarks}.`
+      );
       return;
     }
 
@@ -542,7 +644,10 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
             setShowAllDeptsInCreate(false);
             setNewMajorIds([]);
             setNewTargetSubjectCode('');
+            setNewMaxMarks(29);
+            setNewMinPassing(25);
             setNewInchargeId('');
+            setNewInchargeName('');
             setNewExpiresAt('');
             setError(null);
             setShowCreateModal(true);
@@ -727,8 +832,8 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
       {selectedForm && portalPayload && (
         <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden">
           <div className="p-4 border-b border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-60">
+            <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
+              <div className="relative w-full sm:w-60">
                 <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
                 <input
                   type="text"
@@ -854,187 +959,287 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
             </div>
           )}
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-950 border-b border-slate-800 text-slate-400 uppercase font-semibold text-[10px]">
-                <tr>
-                  <th className="py-3 px-4">Roll No</th>
-                  <th className="py-3 px-4">Candidate</th>
-                  <th className="py-3 px-4">Subject Paper (Subject-Update Gated)</th>
-                  <th className="py-3 px-4 text-center w-24">Attendance</th>
-                  <th className="py-3 px-4 text-center w-32">CIA Marks (/{selectedForm.maxMarks})</th>
-                  <th className="py-3 px-4 text-center w-24">Result</th>
-                  <th className="py-3 px-4">Remarks</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60">
-                {loadingSheet ? (
-                  <tr>
-                    <td colSpan={7} className="py-10 text-center text-slate-400">
-                      Loading CIA assessment sheet...
-                    </td>
-                  </tr>
-                ) : filteredStudents.length === 0 ? (
-                  <tr>
-                    <td colSpan={7} className="py-10 text-center text-slate-400">
-                      No candidates match this Major or filter. Enroll NEP students under Examination Management &rarr; Subject Update.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredStudents.flatMap((std) => {
-                    const gate = portalPayload.gatingByStudent[std.id];
-                    const confirmed = (gate?.confirmedSubjects || []).filter(
-                      (s) =>
-                        !selectedForm.targetSubjectCode ||
-                        s.subjectCode.toUpperCase() ===
-                          selectedForm.targetSubjectCode.toUpperCase()
-                    );
+          {/* Min / Max & Gating Info Bar */}
+          <div className="px-4 py-2.5 bg-slate-950/60 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2 text-slate-300">
+              <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/25 font-mono font-bold">
+                Min (Pass): {selectedForm.minPassingMarks}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 font-mono font-bold">
+                Max: {selectedForm.maxMarks}
+              </span>
+              {selectedForm.inchargeName && (
+                <span className="text-slate-400">
+                  Incharge: <strong className="text-slate-200">{selectedForm.inchargeName}</strong>
+                </span>
+              )}
+            </div>
+            <span className="text-slate-400">
+              Only students with submitted Subject Update can receive marks; others stay blank.
+            </span>
+          </div>
 
-                    // Strict gating display: Subject Update not yet confirmed for this candidate/paper
-                    if (!gate?.isSubjectUpdateSubmitted || confirmed.length === 0) {
-                      return [
-                        <tr key={`${std.id}_locked`} className="bg-slate-950/30">
-                          <td className="py-3 px-4 font-mono font-bold text-slate-300 tabular-nums">
-                            {std.rollNumber}
-                          </td>
-                          <td className="py-3 px-4 text-slate-200 font-semibold">
-                            <div>{std.studentName}</div>
-                            {selectedFormMajors.length > 1 && (
-                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[9px] font-mono font-bold text-indigo-300">
-                                {std.majorSubjectCode}
-                              </span>
-                            )}
-                          </td>
-                          <td colSpan={5} className="py-3 px-4">
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-xs font-semibold">
-                              <Lock className="w-3.5 h-3.5" />
-                              <span>
-                                {!gate?.isSubjectUpdateSubmitted
-                                  ? gate?.lockMessage || 'Please fill Subject Update first.'
-                                  : selectedForm.targetSubjectCode
-                                    ? `Subject Update confirmed, but student did not opt for ${selectedForm.targetSubjectCode}.`
-                                    : gate?.lockMessage || 'Please fill Subject Update first.'}
-                              </span>
-                            </span>
-                          </td>
-                        </tr>,
-                      ];
-                    }
+          {/* Responsive Subject-Update-Style Student Card List */}
+          <div className="p-3 sm:p-4">
+            {loadingSheet ? (
+              <div className="py-10 text-center text-xs text-slate-400">
+                Loading CIA assessment sheet...
+              </div>
+            ) : filteredStudents.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-400">
+                No candidates match this Major or filter. Enroll NEP students under Examination Management &rarr; Subject Update.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {filteredStudents.map((std, studentIdx) => {
+                  const gate = portalPayload.gatingByStudent[std.id];
+                  const confirmed = (gate?.confirmedSubjects || []).filter(
+                    (s) =>
+                      !selectedForm.targetSubjectCode ||
+                      s.subjectCode.toUpperCase() ===
+                        selectedForm.targetSubjectCode.toUpperCase()
+                  );
 
-                    return confirmed.map((subj) => {
-                      const key = `${std.rollNumber.toUpperCase()}__${subj.subjectCode.toUpperCase()}`;
-                      const cell = cellMap[key] || { marks: '', isPresent: true, remarks: '' };
-                      const saved = markMap.get(key);
-                      const numVal = cell.marks !== '' ? Number(cell.marks) : null;
-                      const isInvalid =
-                        cell.isPresent &&
-                        numVal !== null &&
-                        (Number.isNaN(numVal) || numVal < 0 || numVal > selectedForm.maxMarks);
-
-                      return (
-                        <tr key={key} className="hover:bg-slate-800/40">
-                          <td className="py-2.5 px-4 font-mono font-bold text-slate-200 tabular-nums">
-                            {std.rollNumber}
-                          </td>
-                          <td className="py-2.5 px-4 font-semibold text-slate-100">
-                            <div>{std.studentName}</div>
-                            {selectedFormMajors.length > 1 && (
-                              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[9px] font-mono font-bold text-indigo-300">
-                                {std.majorSubjectCode}
+                  // Strict gating display: Subject Update not yet confirmed => blank locked card (NO marks box)
+                  if (!gate?.isSubjectUpdateSubmitted || confirmed.length === 0) {
+                    return (
+                      <div
+                        key={`${std.id}_locked`}
+                        className="bg-slate-950/50 border border-slate-800/90 rounded-2xl p-4 space-y-2.5"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-mono text-slate-500">
+                                #{studentIdx + 1}
                               </span>
-                            )}
-                          </td>
-                          <td className="py-2.5 px-4">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 font-mono text-[10px] font-bold">
-                                {subj.subjectType}
+                              <span className="font-mono font-bold text-sm text-slate-300 tabular-nums">
+                                {std.rollNumber}
                               </span>
-                              <span className="font-mono font-bold text-slate-200">
-                                {subj.subjectCode}
+                              <span className="font-bold text-sm text-slate-200">
+                                {std.studentName}
                               </span>
-                              <span className="text-slate-400">{subj.subjectName}</span>
-                              {saved?.subjectMismatchFlag && (
-                                <span
-                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px]"
-                                  title={saved.mismatchReason || 'Subject changed after CIA marks'}
-                                >
-                                  <AlertTriangle className="w-3 h-3" />
-                                  Mismatch Flag
-                                </span>
-                              )}
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-mono font-bold text-indigo-300">
+                                MJC: {std.majorSubjectCode}
+                              </span>
                             </div>
-                          </td>
-                          <td className="py-2.5 px-4 text-center">
-                            <button
-                              type="button"
-                              disabled={selectedForm.isLocked}
-                              onClick={() =>
-                                handleCellChange(std.rollNumber, subj.subjectCode, {
-                                  isPresent: !cell.isPresent,
-                                })
-                              }
-                              className={`px-2 py-1 rounded text-[10px] font-bold uppercase border cursor-pointer disabled:opacity-60 ${
-                                cell.isPresent
-                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                                  : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                              }`}
-                            >
-                              {cell.isPresent ? 'Present' : 'Absent'}
-                            </button>
-                          </td>
-                          <td className="py-2.5 px-4 text-center">
-                            <input
-                              type="number"
-                              step={selectedForm.allowDecimals ? '0.5' : '1'}
-                              min={0}
-                              max={selectedForm.maxMarks}
-                              disabled={selectedForm.isLocked || !cell.isPresent}
-                              value={cell.isPresent ? cell.marks : ''}
-                              placeholder={cell.isPresent ? `0-${selectedForm.maxMarks}` : 'AB'}
-                              onChange={(e) =>
-                                handleCellChange(std.rollNumber, subj.subjectCode, {
-                                  marks: e.target.value,
-                                })
-                              }
-                              className={`w-24 px-2 py-1 rounded-lg bg-slate-950 border text-center font-mono text-xs tabular-nums ${
-                                isInvalid
-                                  ? 'border-rose-500 text-rose-300'
-                                  : 'border-slate-700 text-slate-100'
-                              } disabled:opacity-50`}
-                            />
-                          </td>
-                          <td className="py-2.5 px-4 text-center font-mono text-[11px] font-bold">
-                            {!cell.isPresent ? (
-                              <span className="text-rose-400">ABSENT</span>
-                            ) : numVal === null || cell.marks === '' ? (
-                              <span className="text-slate-500">—</span>
-                            ) : numVal >= selectedForm.minPassingMarks ? (
-                              <span className="text-emerald-400">PASS</span>
-                            ) : (
-                              <span className="text-rose-400">FAIL</span>
+                            {std.fatherName && (
+                              <p className="text-[11px] text-slate-400 mt-0.5">
+                                Father: {std.fatherName}
+                              </p>
                             )}
-                          </td>
-                          <td className="py-2.5 px-4">
-                            <input
-                              type="text"
-                              disabled={selectedForm.isLocked}
-                              value={cell.remarks}
-                              onChange={(e) =>
-                                handleCellChange(std.rollNumber, subj.subjectCode, {
-                                  remarks: e.target.value,
-                                })
-                              }
-                              placeholder="Optional remark"
-                              className="w-full px-2 py-1 bg-slate-950 border border-slate-800 rounded text-xs text-slate-200 disabled:opacity-50"
-                            />
-                          </td>
-                        </tr>
-                      );
-                    });
-                  })
-                )}
-              </tbody>
-            </table>
+                          </div>
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold uppercase w-fit shrink-0">
+                            <Lock className="w-3 h-3" />
+                            Subject Update Pending
+                          </span>
+                        </div>
+                        <div className="px-3 py-2 rounded-xl bg-slate-900/70 border border-dashed border-amber-500/30 text-xs text-amber-200/90 flex items-center gap-2">
+                          <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          <span>
+                            {!gate?.isSubjectUpdateSubmitted
+                              ? `${gate?.lockMessage || 'Please fill Subject Update first.'} Marks kept blank.`
+                              : selectedForm.targetSubjectCode
+                                ? `Subject Update confirmed, but student did not opt for ${selectedForm.targetSubjectCode}. Marks kept blank.`
+                                : `${gate?.lockMessage || 'Please fill Subject Update first.'} Marks kept blank.`}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  const enteredCount = confirmed.filter((subj) => {
+                    const key = `${std.rollNumber.toUpperCase()}__${subj.subjectCode.toUpperCase()}`;
+                    const cell = cellMap[key];
+                    return cell && (!cell.isPresent || cell.marks.trim() !== '');
+                  }).length;
+
+                  return (
+                    <div
+                      key={std.id}
+                      className="bg-slate-950/60 border border-slate-800 rounded-2xl p-4 space-y-3"
+                    >
+                      {/* Student Card Header */}
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800/80 pb-2.5">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-xs font-mono text-slate-500">
+                              #{studentIdx + 1}
+                            </span>
+                            <span className="font-mono font-bold text-sm text-emerald-400 tabular-nums">
+                              {std.rollNumber}
+                            </span>
+                            <span className="font-bold text-sm text-slate-100">
+                              {std.studentName}
+                            </span>
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-mono font-bold text-indigo-300">
+                              MJC: {std.majorSubjectCode}
+                            </span>
+                          </div>
+                          {std.fatherName && (
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              Father: {std.fatherName}
+                            </p>
+                          )}
+                        </div>
+                        <span
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[10px] font-bold uppercase border w-fit shrink-0 ${
+                            selectedForm.isLocked
+                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                              : enteredCount === confirmed.length
+                              ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                              : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                          }`}
+                        >
+                          {selectedForm.isLocked ? (
+                            <Lock className="w-3 h-3" />
+                          ) : enteredCount === confirmed.length ? (
+                            <CheckCircle2 className="w-3 h-3" />
+                          ) : (
+                            <Clock className="w-3 h-3" />
+                          )}
+                          <span>
+                            {enteredCount}/{confirmed.length}{' '}
+                            {selectedForm.isLocked ? 'Locked' : 'Entered'}
+                          </span>
+                        </span>
+                      </div>
+
+                      {/* Confirmed Subject Papers + Side-by-Side / Stacked Marks Box */}
+                      <div className="space-y-2.5">
+                        {confirmed.map((subj) => {
+                          const key = `${std.rollNumber.toUpperCase()}__${subj.subjectCode.toUpperCase()}`;
+                          const cell = cellMap[key] || { marks: '', isPresent: true, remarks: '' };
+                          const saved = markMap.get(key);
+                          const numVal = cell.marks.trim() !== '' ? Number(cell.marks) : null;
+                          const isInvalid =
+                            cell.isPresent &&
+                            numVal !== null &&
+                            (Number.isNaN(numVal) || numVal < 0 || numVal > selectedForm.maxMarks);
+                          const isBelowMin =
+                            cell.isPresent &&
+                            !isInvalid &&
+                            numVal !== null &&
+                            cell.marks.trim() !== '' &&
+                            numVal < selectedForm.minPassingMarks;
+
+                          return (
+                            <div
+                              key={key}
+                              className="p-3 rounded-xl bg-slate-900/90 border border-slate-800/80 hover:border-slate-700 transition-colors flex flex-col md:flex-row md:items-center md:justify-between gap-3"
+                            >
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/25 font-mono text-[10px] font-bold">
+                                    {subj.subjectType}
+                                  </span>
+                                  <span className="font-mono font-bold text-xs text-slate-200">
+                                    {subj.subjectCode}
+                                  </span>
+                                  {saved?.subjectMismatchFlag && (
+                                    <span
+                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px]"
+                                      title={
+                                        saved.mismatchReason || 'Subject changed after CIA marks'
+                                      }
+                                    >
+                                      <AlertTriangle className="w-3 h-3" />
+                                      Mismatch Flag
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-slate-300 font-medium break-words">
+                                  {subj.subjectName}
+                                </p>
+                              </div>
+
+                              <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5 shrink-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <button
+                                    type="button"
+                                    disabled={selectedForm.isLocked}
+                                    onClick={() =>
+                                      handleCellChange(std.rollNumber, subj.subjectCode, {
+                                        isPresent: !cell.isPresent,
+                                      })
+                                    }
+                                    className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold uppercase border cursor-pointer disabled:opacity-60 ${
+                                      cell.isPresent
+                                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                        : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                    }`}
+                                  >
+                                    {cell.isPresent ? 'Present' : 'Absent'}
+                                  </button>
+
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="number"
+                                      inputMode="decimal"
+                                      step={selectedForm.allowDecimals ? '0.5' : '1'}
+                                      min={0}
+                                      max={selectedForm.maxMarks}
+                                      disabled={selectedForm.isLocked || !cell.isPresent}
+                                      value={cell.isPresent ? cell.marks : ''}
+                                      placeholder={
+                                        cell.isPresent ? `0-${selectedForm.maxMarks}` : 'AB'
+                                      }
+                                      onChange={(e) =>
+                                        handleCellChange(std.rollNumber, subj.subjectCode, {
+                                          marks: e.target.value,
+                                        })
+                                      }
+                                      aria-label={`CIA marks for ${std.rollNumber} ${subj.subjectCode}`}
+                                      className={`w-20 sm:w-24 px-2.5 py-1.5 rounded-lg bg-slate-950 border text-center font-mono text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${
+                                        isInvalid
+                                          ? 'border-rose-500 text-rose-300'
+                                          : isBelowMin
+                                          ? 'border-amber-500/60 text-amber-200'
+                                          : 'border-slate-700 text-slate-100'
+                                      } disabled:opacity-50`}
+                                    />
+                                    <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                                      /{selectedForm.maxMarks}
+                                    </span>
+                                  </div>
+
+                                  <span className="min-w-[42px] text-center font-mono text-[10px] font-bold">
+                                    {!cell.isPresent ? (
+                                      <span className="text-rose-400">AB</span>
+                                    ) : numVal === null || cell.marks.trim() === '' ? (
+                                      <span className="text-slate-500">—</span>
+                                    ) : isInvalid ? (
+                                      <span className="text-rose-400">ERR</span>
+                                    ) : numVal >= selectedForm.minPassingMarks ? (
+                                      <span className="text-emerald-400">PASS</span>
+                                    ) : (
+                                      <span className="text-rose-400">FAIL</span>
+                                    )}
+                                  </span>
+                                </div>
+
+                                <input
+                                  type="text"
+                                  disabled={selectedForm.isLocked}
+                                  value={cell.remarks}
+                                  onChange={(e) =>
+                                    handleCellChange(std.rollNumber, subj.subjectCode, {
+                                      remarks: e.target.value,
+                                    })
+                                  }
+                                  placeholder="Remark (opt.)"
+                                  className="w-full sm:w-36 md:w-40 px-2.5 py-1.5 bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-200 placeholder:text-slate-500 disabled:opacity-50"
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1130,16 +1335,17 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
                   <option value="">-- Choose Department --</option>
                   {departments.map((d) => {
                     const count = mjcCountByDept.get(d.id) || 0;
+                    const coord = d.coordinator?.trim();
                     return (
                       <option key={d.id} value={d.id}>
                         {d.code ? `${d.code} — ` : ''}
-                        {d.name} ({count} MJC)
+                        {d.name} ({count} MJC){coord ? ` • ${coord}` : ''}
                       </option>
                     );
                   })}
                 </select>
                 <p className="text-[10px] text-slate-400 mt-1">
-                  Selecting a department automatically selects all its Major (MJC) subjects.
+                  Selecting a department automatically selects its Major (MJC) subjects and auto-fetches its Incharge.
                 </p>
               </div>
 
@@ -1175,47 +1381,65 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
                 </select>
               </div>
 
-              <div className="grid grid-cols-3 gap-3 items-end">
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                    Full Marks *
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                      Minimum / Pass Marks *
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={Math.max(0, Number(newMaxMarks) || 0)}
+                      required
+                      value={newMinPassing}
+                      onChange={(e) => setNewMinPassing(Number(e.target.value))}
+                      className="w-full px-3 py-2 bg-slate-950 border border-amber-500/40 rounded-lg text-xs text-amber-200 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                      Maximum Marks *
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={newMaxMarks}
+                      onChange={(e) => setNewMaxMarks(Number(e.target.value))}
+                      className="w-full px-3 py-2 bg-slate-950 border border-emerald-500/40 rounded-lg text-xs text-emerald-200 font-mono"
+                    />
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 pb-2 text-xs text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newAllowDecimals}
+                      onChange={(e) => setNewAllowDecimals(e.target.checked)}
+                    />
+                    <span>Allow Decimals</span>
                   </label>
-                  <input
-                    type="number"
-                    min={1}
-                    required
-                    value={newMaxMarks}
-                    onChange={(e) => setNewMaxMarks(Number(e.target.value))}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100 font-mono"
-                  />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                    Pass Marks *
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    required
-                    value={newMinPassing}
-                    onChange={(e) => setNewMinPassing(Number(e.target.value))}
-                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100 font-mono"
-                  />
+                <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                  <span>Default CIA range: Minimum (Pass) 25 • Maximum 29</span>
+                  {(newMinPassing !== 25 || newMaxMarks !== 29) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewMinPassing(25);
+                        setNewMaxMarks(29);
+                      }}
+                      className="text-emerald-400 hover:text-emerald-300 font-semibold cursor-pointer"
+                    >
+                      Reset to 25 / 29
+                    </button>
+                  )}
                 </div>
-                <label className="inline-flex items-center gap-1.5 pb-2 text-xs text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={newAllowDecimals}
-                    onChange={(e) => setNewAllowDecimals(e.target.checked)}
-                  />
-                  <span>Decimals</span>
-                </label>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                    Bind Major Incharge (Optional)
+                    Bind Major Incharge (Auto-fetched)
                   </label>
                   <select
                     value={newInchargeId}
@@ -1224,14 +1448,19 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
                       setNewInchargeId(nextIncId);
                       const chosenInc = incharges.find((i) => i.id === nextIncId);
                       if (chosenInc) {
+                        setNewInchargeName(chosenInc.inchargeName || '');
                         const incMajors = getFormAssignedMajors(chosenInc);
                         const matchedIds = incMajors
                           .map((im) => {
                             const byId = majorSubjects.find((m) => m.id === im.majorSubjectId);
                             if (byId) return byId.id;
-                            return majorSubjects.find(
-                              (m) => m.subjectCode.toUpperCase() === im.majorSubjectCode.toUpperCase()
-                            )?.id || '';
+                            return (
+                              majorSubjects.find(
+                                (m) =>
+                                  m.subjectCode.toUpperCase() ===
+                                  im.majorSubjectCode.toUpperCase()
+                              )?.id || ''
+                            );
                           })
                           .filter(Boolean);
                         if (matchedIds.length > 0) {
@@ -1247,11 +1476,16 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
                             setShowAllDeptsInCreate(true);
                           }
                         }
+                      } else if (newDepartmentId) {
+                        const deptObj = departments.find((d) => d.id === newDepartmentId);
+                        setNewInchargeName(deptObj?.coordinator?.trim() || '');
+                      } else {
+                        setNewInchargeName('');
                       }
                     }}
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
                   >
-                    <option value="">Any / Admin Managed</option>
+                    <option value="">Use Department / Custom Name</option>
                     {incharges.map((inc) => (
                       <option key={inc.id} value={inc.id}>
                         {inc.inchargeName} ({formatAssignedMajorCodes(inc)})
@@ -1261,15 +1495,33 @@ export const CiaMarksAdminModule: React.FC<CiaMarksAdminModuleProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
-                    Expiry (Optional)
+                    Incharge / Faculty Name
                   </label>
                   <input
-                    type="date"
-                    value={newExpiresAt}
-                    onChange={(e) => setNewExpiresAt(e.target.value)}
+                    type="text"
+                    value={newInchargeName}
+                    onChange={(e) => setNewInchargeName(e.target.value)}
+                    placeholder="Auto-filled from Department"
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
                   />
+                  {newDepartmentId && newInchargeName.trim() && (
+                    <p className="text-[10px] text-emerald-400 mt-1">
+                      Auto-fetched from department record (editable).
+                    </p>
+                  )}
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-300 mb-1">
+                  Link Expiry Date (Optional)
+                </label>
+                <input
+                  type="date"
+                  value={newExpiresAt}
+                  onChange={(e) => setNewExpiresAt(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100"
+                />
               </div>
 
               <div className="flex justify-end gap-3 pt-3 border-t border-slate-800">

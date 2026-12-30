@@ -78,7 +78,7 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
   const [actionMsg, setActionMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [showPendingHighlights, setShowPendingHighlights] = useState(false);
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
-  const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
+  const rowRefs = useRef<Record<string, HTMLElement | null>>({});
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importPreview, setImportPreview] = useState<ParsedCiaImportRow[] | null>(null);
@@ -486,203 +486,301 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
 
   const { form, students, gatingByStudent, marks } = payload;
 
-  const renderedRows = filteredStudents.flatMap((std) => {
-    const gate = gatingByStudent[std.id];
-    const confirmed = (gate?.confirmedSubjects || []).filter(
-      (s) =>
-        !form.targetSubjectCode ||
-        s.subjectCode.toUpperCase() === form.targetSubjectCode.toUpperCase()
-    );
+  const renderedCards = filteredStudents
+    .map((std, studentIdx) => {
+      const gate = gatingByStudent[std.id];
+      const allConfirmed = (gate?.confirmedSubjects || []).filter(
+        (s) =>
+          !form.targetSubjectCode ||
+          s.subjectCode.toUpperCase() === form.targetSubjectCode.toUpperCase()
+      );
 
-    if (!gate?.isSubjectUpdateSubmitted || confirmed.length === 0) {
-      if (statusFilter !== 'ALL' && statusFilter !== 'gated') return [];
-      return [
-        <tr key={`${std.id}_locked`} className="bg-slate-950/30">
-          <td className="py-3 px-4 font-mono font-bold text-slate-300 tabular-nums">
-            {std.rollNumber}
-          </td>
-          <td className="py-3 px-4 font-semibold text-slate-200">
-            <div>{std.studentName}</div>
-            {formMajors.length > 1 && (
-              <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[9px] font-mono font-bold text-indigo-300">
-                {std.majorSubjectCode}
+      // Strict gating: no Subject Update => blank / locked card (NO marks input)
+      if (!gate?.isSubjectUpdateSubmitted || allConfirmed.length === 0) {
+        if (statusFilter !== 'ALL' && statusFilter !== 'gated') return null;
+        return (
+          <div
+            key={`${std.id}_locked`}
+            className="bg-slate-900/70 border border-slate-800/90 rounded-2xl p-4 sm:p-5 space-y-3"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-mono text-slate-500">#{studentIdx + 1}</span>
+                  <span className="font-mono font-bold text-sm text-slate-300 tabular-nums">
+                    {std.rollNumber}
+                  </span>
+                  <span className="font-bold text-sm text-slate-200">{std.studentName}</span>
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-mono font-bold text-indigo-300">
+                    MJC: {std.majorSubjectCode}
+                  </span>
+                </div>
+                {std.fatherName && (
+                  <p className="text-[11px] text-slate-400 mt-0.5">Father: {std.fatherName}</p>
+                )}
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-[10px] font-bold uppercase w-fit shrink-0">
+                <Lock className="w-3 h-3" />
+                <span>Subject Update Pending</span>
               </span>
-            )}
-          </td>
-          <td colSpan={6} className="py-3 px-4">
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 text-xs font-semibold">
-              <Lock className="w-3.5 h-3.5" />
+            </div>
+
+            <div className="px-3.5 py-2.5 rounded-xl bg-slate-950/70 border border-dashed border-amber-500/30 text-xs text-amber-200/90 flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span>
                 {!gate?.isSubjectUpdateSubmitted
-                  ? gate?.lockMessage || 'Please fill Subject Update first.'
+                  ? `${gate?.lockMessage || 'Please fill Subject Update first.'} Marks will remain blank until Subject Update is submitted.`
                   : form.targetSubjectCode
-                    ? `Subject Update confirmed, but student did not opt for ${form.targetSubjectCode}.`
-                    : gate?.lockMessage || 'Please fill Subject Update first.'}
+                    ? `Subject Update confirmed, but student did not opt for ${form.targetSubjectCode}. Marks left blank.`
+                    : `${gate?.lockMessage || 'Please fill Subject Update first.'} Marks will remain blank until Subject Update is submitted.`}
               </span>
-            </span>
-          </td>
-        </tr>,
-      ];
-    }
+            </div>
+          </div>
+        );
+      }
 
-    return confirmed
-      .map((subj) => {
+      const subjectEntries = allConfirmed.map((subj) => {
         const key = `${std.rollNumber.toUpperCase()}__${subj.subjectCode.toUpperCase()}`;
         const info = getRowStatus(key, form.maxMarks, Boolean(form.isLocked));
-        const { status, cell, numVal, isInvalid } = info;
+        return { subj, key, info };
+      });
 
-        if (statusFilter === 'gated') return null;
-        if (statusFilter === 'pending' && status !== 'pending' && status !== 'invalid') return null;
-        if (statusFilter === 'saved' && status !== 'saved' && status !== 'unsaved') return null;
-        if (statusFilter === 'unsaved' && status !== 'unsaved') return null;
-        if (statusFilter === 'absent' && cell.isPresent) return null;
-        if (statusFilter === 'locked' && status !== 'locked') return null;
+      const visibleSubjects = subjectEntries.filter(({ info }) => {
+        const { status, cell } = info;
+        if (statusFilter === 'gated') return false;
+        if (statusFilter === 'pending' && status !== 'pending' && status !== 'invalid') return false;
+        if (statusFilter === 'saved' && status !== 'saved' && status !== 'unsaved') return false;
+        if (statusFilter === 'unsaved' && status !== 'unsaved') return false;
+        if (statusFilter === 'absent' && cell.isPresent) return false;
+        if (statusFilter === 'locked' && status !== 'locked') return false;
+        return true;
+      });
 
-        const isHighlighted = highlightedKey === key;
-        const isBlankWarning = showPendingHighlights && !form.isLocked && status === 'pending';
+      if (visibleSubjects.length === 0) return null;
 
-        return (
-          <tr
-            key={key}
-            ref={(el) => {
-              rowRefs.current[key] = el;
-            }}
-            className={`transition-colors ${
-              isHighlighted
-                ? 'bg-rose-500/15'
-                : isBlankWarning
-                ? 'bg-amber-500/10 hover:bg-amber-500/15'
-                : 'hover:bg-slate-800/40'
-            }`}
-          >
-            <td className="py-2.5 px-4 font-mono font-bold text-slate-200 tabular-nums">
-              {std.rollNumber}
-            </td>
-            <td className="py-2.5 px-4 font-semibold text-slate-100">
-              <div>{std.studentName}</div>
-              {formMajors.length > 1 && (
-                <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[9px] font-mono font-bold text-indigo-300">
-                  {std.majorSubjectCode}
+      const doneCount = subjectEntries.filter(
+        ({ info }) => info.status !== 'pending' && info.status !== 'invalid'
+      ).length;
+      const allDone = doneCount === subjectEntries.length;
+      const hasCardPendingHighlight =
+        showPendingHighlights &&
+        !form.isLocked &&
+        subjectEntries.some(({ info }) => info.status === 'pending');
+
+      return (
+        <div
+          key={std.id}
+          className={`bg-slate-900 border rounded-2xl p-4 sm:p-5 space-y-3 transition-colors ${
+            hasCardPendingHighlight ? 'border-amber-500/50' : 'border-slate-800'
+          }`}
+        >
+          {/* Student Card Header (mirrors Subject Update layout) */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-mono text-slate-500">#{studentIdx + 1}</span>
+                <span className="font-mono font-bold text-sm text-emerald-400 tabular-nums">
+                  {std.rollNumber}
                 </span>
+                <span className="font-bold text-sm text-slate-100">{std.studentName}</span>
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[10px] font-mono font-bold text-indigo-300">
+                  MJC: {std.majorSubjectCode}
+                </span>
+              </div>
+              {std.fatherName && (
+                <p className="text-[11px] text-slate-400 mt-0.5">Father: {std.fatherName}</p>
               )}
-            </td>
-            <td className="py-2.5 px-4">
-              <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 font-mono text-[10px] font-bold mr-1.5">
-                {subj.subjectType}
-              </span>
-              <span className="font-mono font-bold text-slate-200 mr-1.5">
-                {subj.subjectCode}
-              </span>
-              <span className="text-slate-400">{subj.subjectName}</span>
-            </td>
-            <td className="py-2.5 px-4 text-center">
-              <button
-                type="button"
-                disabled={form.isLocked}
-                onClick={() =>
-                  handleCellChange(std.rollNumber, subj.subjectCode, {
-                    isPresent: !cell.isPresent,
-                  })
-                }
-                className={`px-2 py-1 rounded text-[10px] font-bold uppercase border cursor-pointer disabled:opacity-60 ${
-                  cell.isPresent
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded text-[10px] font-bold uppercase border ${
+                  form.isLocked
                     ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                    : allDone
+                    ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                 }`}
               >
-                {cell.isPresent ? 'Present' : 'Absent'}
-              </button>
-            </td>
-            <td className="py-2.5 px-4 text-center">
-              <input
-                type="number"
-                step={form.allowDecimals ? '0.5' : '1'}
-                min={0}
-                max={form.maxMarks}
-                disabled={form.isLocked || !cell.isPresent}
-                value={cell.isPresent ? cell.marks : ''}
-                placeholder={cell.isPresent ? `0-${form.maxMarks}` : 'AB'}
-                onChange={(e) =>
-                  handleCellChange(std.rollNumber, subj.subjectCode, {
-                    marks: e.target.value,
-                  })
-                }
-                className={`w-24 px-2 py-1 rounded-lg bg-slate-950 border text-center font-mono text-xs tabular-nums ${
-                  isInvalid
-                    ? 'border-rose-500 text-rose-300'
-                    : isBlankWarning
-                    ? 'border-amber-500 text-slate-100'
-                    : 'border-slate-700 text-slate-100'
-                } disabled:opacity-50`}
-              />
-            </td>
-            <td className="py-2.5 px-4 text-center font-mono text-[11px] font-bold">
-              {!cell.isPresent ? (
-                <span className="text-rose-400">ABSENT</span>
-              ) : numVal === null || cell.marks.trim() === '' ? (
-                <span className="text-slate-500">—</span>
-              ) : numVal >= form.minPassingMarks ? (
-                <span className="text-emerald-400">PASS</span>
-              ) : (
-                <span className="text-rose-400">FAIL</span>
-              )}
-            </td>
-            <td className="py-2.5 px-4 text-center">
-              {status === 'locked' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                {form.isLocked ? (
                   <Lock className="w-3 h-3" />
-                  Locked
-                </span>
-              )}
-              {status === 'saved' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                ) : allDone ? (
                   <CheckCircle2 className="w-3 h-3" />
-                  Saved
-                </span>
-              )}
-              {status === 'unsaved' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
-                  <Save className="w-3 h-3" />
-                  Unsaved
-                </span>
-              )}
-              {status === 'absent' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-500/15 text-rose-300 border border-rose-500/30">
-                  Absent
-                </span>
-              )}
-              {status === 'invalid' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                  <AlertCircle className="w-3 h-3" />
-                  Invalid
-                </span>
-              )}
-              {status === 'pending' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                ) : (
                   <Clock className="w-3 h-3" />
-                  Pending
+                )}
+                <span>
+                  {doneCount}/{subjectEntries.length} {form.isLocked ? 'Locked' : 'Entered'}
                 </span>
-              )}
-            </td>
-            <td className="py-2.5 px-4">
-              <input
-                type="text"
-                disabled={form.isLocked}
-                value={cell.remarks}
-                onChange={(e) =>
-                  handleCellChange(std.rollNumber, subj.subjectCode, {
-                    remarks: e.target.value,
-                  })
-                }
-                placeholder="Optional remark"
-                className="w-full px-2 py-1 bg-slate-950 border border-slate-800 rounded text-xs text-slate-200 disabled:opacity-50"
-              />
-            </td>
-          </tr>
-        );
-      })
-      .filter(Boolean);
-  });
+              </span>
+            </div>
+          </div>
+
+          {/* Confirmed Subjects + Responsive Marks Input (side-by-side on desktop, stacked on mobile) */}
+          <div className="space-y-2.5">
+            {visibleSubjects.map(({ subj, key, info }) => {
+              const { status, cell, numVal, isInvalid } = info;
+              const isHighlighted = highlightedKey === key;
+              const isBlankWarning = showPendingHighlights && !form.isLocked && status === 'pending';
+              const isBelowMin =
+                cell.isPresent &&
+                !isInvalid &&
+                numVal !== null &&
+                cell.marks.trim() !== '' &&
+                numVal < form.minPassingMarks;
+
+              return (
+                <div
+                  key={key}
+                  ref={(el) => {
+                    rowRefs.current[key] = el;
+                  }}
+                  className={`p-3 rounded-xl border transition-colors flex flex-col md:flex-row md:items-center md:justify-between gap-3 ${
+                    isHighlighted
+                      ? 'bg-rose-500/15 border-rose-500 ring-2 ring-rose-500/30'
+                      : isBlankWarning
+                      ? 'bg-amber-500/10 border-amber-500/40'
+                      : 'bg-slate-950/60 border-slate-800/80 hover:border-slate-700'
+                  }`}
+                >
+                  {/* Subject Identity */}
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/25 font-mono text-[10px] font-bold">
+                        {subj.subjectType}
+                      </span>
+                      <span className="font-mono font-bold text-xs text-slate-200">
+                        {subj.subjectCode}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-300 font-medium break-words">
+                      {subj.subjectName}
+                    </p>
+                  </div>
+
+                  {/* Marks Entry Controls — Beside subject on desktop, cleanly below on mobile */}
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-2.5 shrink-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={form.isLocked}
+                        onClick={() =>
+                          handleCellChange(std.rollNumber, subj.subjectCode, {
+                            isPresent: !cell.isPresent,
+                          })
+                        }
+                        className={`px-2.5 py-1.5 rounded-lg text-[10px] font-bold uppercase border cursor-pointer disabled:opacity-60 transition-colors ${
+                          cell.isPresent
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                            : 'bg-rose-500/15 text-rose-300 border-rose-500/30 hover:bg-rose-500/25'
+                        }`}
+                      >
+                        {cell.isPresent ? 'Present' : 'Absent'}
+                      </button>
+
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step={form.allowDecimals ? '0.5' : '1'}
+                          min={0}
+                          max={form.maxMarks}
+                          disabled={form.isLocked || !cell.isPresent}
+                          value={cell.isPresent ? cell.marks : ''}
+                          placeholder={cell.isPresent ? `0-${form.maxMarks}` : 'AB'}
+                          onChange={(e) =>
+                            handleCellChange(std.rollNumber, subj.subjectCode, {
+                              marks: e.target.value,
+                            })
+                          }
+                          aria-label={`CIA marks for ${std.rollNumber} ${subj.subjectCode}`}
+                          className={`w-20 sm:w-24 px-2.5 py-1.5 rounded-lg bg-slate-900 border text-center font-mono text-xs font-bold tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500/40 ${
+                            isInvalid
+                              ? 'border-rose-500 text-rose-300'
+                              : isBlankWarning
+                              ? 'border-amber-500 text-slate-100'
+                              : isBelowMin
+                              ? 'border-amber-500/60 text-amber-200'
+                              : 'border-slate-700 text-slate-100'
+                          } disabled:opacity-50`}
+                        />
+                        <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                          /{form.maxMarks}
+                        </span>
+                      </div>
+
+                      <span className="min-w-[42px] text-center font-mono text-[10px] font-bold">
+                        {!cell.isPresent ? (
+                          <span className="text-rose-400">AB</span>
+                        ) : numVal === null || cell.marks.trim() === '' ? (
+                          <span className="text-slate-500">—</span>
+                        ) : isInvalid ? (
+                          <span className="text-rose-400">ERR</span>
+                        ) : numVal >= form.minPassingMarks ? (
+                          <span className="text-emerald-400">PASS</span>
+                        ) : (
+                          <span className="text-rose-400">FAIL</span>
+                        )}
+                      </span>
+
+                      {status === 'locked' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                          <Lock className="w-3 h-3" />
+                          Locked
+                        </span>
+                      )}
+                      {status === 'saved' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                          <CheckCircle2 className="w-3 h-3" />
+                          Saved
+                        </span>
+                      )}
+                      {status === 'unsaved' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-indigo-500/15 text-indigo-300 border border-indigo-500/30">
+                          <Save className="w-3 h-3" />
+                          Unsaved
+                        </span>
+                      )}
+                      {status === 'absent' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-500/15 text-rose-300 border border-rose-500/30">
+                          Absent
+                        </span>
+                      )}
+                      {status === 'invalid' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-500/20 text-rose-300 border border-rose-500/40">
+                          <AlertCircle className="w-3 h-3" />
+                          Invalid
+                        </span>
+                      )}
+                      {status === 'pending' && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                          <Clock className="w-3 h-3" />
+                          Pending
+                        </span>
+                      )}
+                    </div>
+
+                    <input
+                      type="text"
+                      disabled={form.isLocked}
+                      value={cell.remarks}
+                      onChange={(e) =>
+                        handleCellChange(std.rollNumber, subj.subjectCode, {
+                          remarks: e.target.value,
+                        })
+                      }
+                      placeholder="Remark (opt.)"
+                      className="w-full sm:w-36 md:w-40 px-2.5 py-1.5 bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200 placeholder:text-slate-500 disabled:opacity-50"
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    })
+    .filter(Boolean);
 
   return (
     <div className="staff-marks-portal min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-6">
@@ -702,8 +800,17 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
                   : `${form.majorSubjectName} (${form.majorSubjectCode})`}
               </strong>{' '}
               • Session:{' '}
-              <strong className="font-mono">{form.session}</strong> • {form.semester} • Full Marks:{' '}
-              <strong className="font-mono text-emerald-300">{form.maxMarks}</strong> (Pass: {form.minPassingMarks})
+              <strong className="font-mono">{form.session}</strong> • {form.semester} •{' '}
+              <span className="text-amber-300 font-semibold">
+                Min: <strong className="font-mono">{form.minPassingMarks}</strong>
+              </span>{' '}
+              •{' '}
+              <span className="text-emerald-300 font-semibold">
+                Max: <strong className="font-mono">{form.maxMarks}</strong>
+              </span>
+              {form.inchargeName && form.inchargeName !== 'Admin Managed'
+                ? ` • Incharge: ${form.inchargeName}`
+                : ''}
             </p>
           </div>
 
@@ -934,35 +1041,22 @@ export const PublicCiaMarksForm: React.FC<PublicCiaMarksFormProps> = ({
           </div>
         </div>
 
-        <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-xl overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-950 border-b border-slate-800 text-slate-400 uppercase font-semibold text-[10px]">
-                <tr>
-                  <th className="py-3 px-4">Roll No</th>
-                  <th className="py-3 px-4">Candidate</th>
-                  <th className="py-3 px-4">Confirmed Subject Paper</th>
-                  <th className="py-3 px-4 text-center w-24">Attendance</th>
-                  <th className="py-3 px-4 text-center w-32">Marks (/{form.maxMarks})</th>
-                  <th className="py-3 px-4 text-center w-24">Result</th>
-                  <th className="py-3 px-4 text-center w-24">Status</th>
-                  <th className="py-3 px-4">Remarks</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/60">
-                {renderedRows.length > 0 ? (
-                  renderedRows
-                ) : (
-                  <tr>
-                    <td colSpan={8} className="py-10 text-center text-xs text-slate-400">
-                      No rows match the selected filter.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+        {/* Info banner matching Subject Update */}
+        <div className="px-4 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-200 flex items-center gap-2">
+          <Lock className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+          <span>
+            Only students with completed <strong>Subject Update</strong> have marks boxes enabled. Students without Subject Update stay blank. Marks range: <strong>Min {form.minPassingMarks} (Pass)</strong> • <strong>Max {form.maxMarks}</strong>.
+          </span>
         </div>
+
+        {/* Responsive Student Card List */}
+        {renderedCards.length > 0 ? (
+          <div className="space-y-4">{renderedCards}</div>
+        ) : (
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400">
+            No candidates match the selected filter.
+          </div>
+        )}
       </div>
 
       {importPreview && (
