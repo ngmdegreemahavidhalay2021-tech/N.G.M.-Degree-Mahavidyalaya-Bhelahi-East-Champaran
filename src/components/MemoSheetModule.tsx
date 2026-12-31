@@ -92,12 +92,8 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
   // Batch multi-subject/paper selection & saved config cache (keyed by item.key)
   const [batchSelectedKeys, setBatchSelectedKeys] = useState<string[]>([]);
   const [savedConfigsMap, setSavedConfigsMap] = useState<Record<string, MemoSheetConfig | null>>({});
-  const [inheritedFromInfo, setInheritedFromInfo] = useState<{
-    session: string;
-    semester: string;
-    category: string;
-    paperName?: string;
-  } | null>(null);
+  const [isFromFixedDefault, setIsFromFixedDefault] = useState(false);
+  const [updateFixedDefault, setUpdateFixedDefault] = useState(false);
 
   // UI feedback states
   const [savingConfig, setSavingConfig] = useState(false);
@@ -144,7 +140,8 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
       setBatchSelectedKeys([]);
       setRollNumbers([]);
       setExamDate('');
-      setInheritedFromInfo(null);
+      setIsFromFixedDefault(false);
+      setUpdateFixedDefault(false);
       return;
     }
     let mounted = true;
@@ -265,19 +262,20 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
 
         if (savedCfg) {
           setExamYear(savedCfg.examYear || String(new Date().getFullYear()));
-          // Keep date blank when inherited from another session/semester/paper; only show explicitly saved date
-          setExamDate(savedCfg.inheritedFrom ? '' : (savedCfg.examDate || ''));
+          setExamDate(savedCfg.examDate || '');
           setCollegeCentre(savedCfg.collegeCentre || DEFAULT_COLLEGE_CENTRE);
           setProfessor1Name(savedCfg.professor1Name || '');
           setProfessor1College(savedCfg.professor1College || '');
           setProfessor2Name(savedCfg.professor2Name || '');
           setProfessor2College(savedCfg.professor2College || '');
           setColumnCount(savedCfg.columnCount === 4 ? 4 : 5);
-          setInheritedFromInfo(savedCfg.inheritedFrom || null);
+          setIsFromFixedDefault(Boolean(savedCfg.isFromFixedDefault));
+          setUpdateFixedDefault(false);
           setSavedConfigsMap((prev) => ({ ...prev, [itemKey]: savedCfg }));
         } else {
           setExamDate('');
-          setInheritedFromInfo(null);
+          setIsFromFixedDefault(false);
+          setUpdateFixedDefault(true);
           setProfessor1Name('');
           setProfessor1College('');
           setProfessor2Name('');
@@ -424,50 +422,52 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
     try {
       setSavingConfig(true);
       setStatusMessage(null);
-      const saved = await saveMemoSheetConfig({
-        session: selectedSession,
-        semester: selectedSemester,
-        category: selectedCategory,
-        subject: selectedSubject,
-        paperName: selectedPaperName || undefined,
-        examYear: examYear.trim(),
-        examDate: examDate.trim(),
-        collegeCentre: collegeCentre.trim(),
-        professor1Name: professor1Name.trim(),
-        professor1College: professor1College.trim(),
-        professor2Name: professor2Name.trim(),
-        professor2College: professor2College.trim(),
-        columnCount,
-      });
-      setInheritedFromInfo(null);
+      const saved = await saveMemoSheetConfig(
+        {
+          session: selectedSession,
+          semester: selectedSemester,
+          category: selectedCategory,
+          subject: selectedSubject,
+          paperName: selectedPaperName || undefined,
+          examYear: examYear.trim(),
+          examDate: examDate.trim(),
+          collegeCentre: collegeCentre.trim(),
+          professor1Name: professor1Name.trim(),
+          professor1College: professor1College.trim(),
+          professor2Name: professor2Name.trim(),
+          professor2College: professor2College.trim(),
+          columnCount,
+        },
+        { alsoUpdateFixedDefault: updateFixedDefault }
+      );
+      setIsFromFixedDefault(false);
       setSavedConfigsMap((prev) => {
         const next: Record<string, MemoSheetConfig | null> = { ...prev, [selectedKey]: saved };
-        const normSavedSubj = selectedSubject.trim().replace(/\s+/g, ' ').toUpperCase();
-        // Immediately reflect updated professor defaults on sibling papers of the same subject that are not explicitly saved
-        availableSubjects.forEach((item) => {
-          if (item.key === selectedKey) return;
-          if (item.subject.trim().replace(/\s+/g, ' ').toUpperCase() !== normSavedSubj) return;
-          const existing = prev[item.key];
-          if (!existing || existing.inheritedFrom) {
-            next[item.key] = {
-              ...saved,
-              paperName: item.paperName || undefined,
-              examDate: '',
-              inheritedFrom: {
-                session: saved.session,
-                semester: saved.semester,
-                category: saved.category,
-                paperName: saved.paperName || undefined,
-              },
-            };
-          }
-        });
+        if (updateFixedDefault) {
+          const normSavedSubj = selectedSubject.trim().replace(/\s+/g, ' ').toUpperCase();
+          availableSubjects.forEach((item) => {
+            if (item.key === selectedKey) return;
+            if (item.subject.trim().replace(/\s+/g, ' ').toUpperCase() !== normSavedSubj) return;
+            const existing = prev[item.key];
+            if (!existing || existing.isFromFixedDefault) {
+              next[item.key] = {
+                ...saved,
+                paperName: item.paperName || undefined,
+                examDate: existing?.examDate || '',
+                isFromFixedDefault: true,
+              };
+            }
+          });
+        }
         return next;
       });
       setStatusMessage({
         type: 'success',
-        text: `Saved examination & professor details for ${selectedSubject} (${selectedPaperLabel}) — ${selectedSession} / ${selectedSemester}.`,
+        text: `Saved details for ${selectedSubject} (${selectedPaperLabel}) — ${selectedSession} / ${selectedSemester}${
+          updateFixedDefault ? ' and updated fixed default for all sessions.' : '.'
+        }`,
       });
+      setUpdateFixedDefault(false);
       return true;
     } catch (err: any) {
       setStatusMessage({
@@ -1084,8 +1084,8 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
                       onChange={(e) => setExamDate(e.target.value)}
                       className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-blue-500"
                     />
-                    <p className="text-[10px] text-slate-500 mt-1">
-                      Blank chhodne par Memo me date khali rahegi.
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      Khali chhodne par Memo me hath se date bharne ka space (________) aayega.
                     </p>
                   </div>
 
@@ -1104,16 +1104,11 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
                   </div>
                 </div>
 
-                {inheritedFromInfo && (
-                  <div className="px-3 py-2 rounded-xl bg-blue-500/10 border border-blue-500/30 text-[11px] text-blue-200 flex items-center gap-2">
-                    <UserCheck className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                {isFromFixedDefault && (
+                  <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200 flex items-center gap-2">
+                    <UserCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     <span>
-                      Default professor names loaded from{' '}
-                      <strong>
-                        {inheritedFromInfo.session} &bull; {inheritedFromInfo.semester} (
-                        {formatMemoPaperLabel(inheritedFromInfo.category, inheritedFromInfo.paperName)})
-                      </strong>
-                      . Date blank rakhi gayi hai — zaroorat ho tabhi date dalen. Edit &amp; Save sirf tab karein jab naya naam/date dalna ho.
+                      Fixed default professors loaded (<strong>Settings &rarr; Memo Defaults</strong> se fix hai). Is session/paper ke liye chahien to edit karke save kar sakte hain.
                     </span>
                   </div>
                 )}
@@ -1177,9 +1172,14 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <p className="text-[11px] text-slate-400">
-                    Professor &amp; exam details are saved per subject without altering any student or marks records.
-                  </p>
+                  <label className="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={updateFixedDefault}
+                      onChange={(e) => setUpdateFixedDefault(e.target.checked)}
+                    />
+                    <span>Also save as fixed default for all sessions (Settings &rarr; Memo Defaults)</span>
+                  </label>
                   <button
                     type="button"
                     onClick={handleSaveConfig}

@@ -6,6 +6,7 @@ import {
   UserCheck,
   User,
   ArchiveRestore,
+  ClipboardList,
 } from 'lucide-react';
 import {
   AdminProfile,
@@ -19,8 +20,9 @@ import { ProfileModule } from './ProfileModule';
 import { MajorInchargeModule } from './MajorInchargeModule';
 import { SessionExcelBackupPanel } from './SessionExcelBackupPanel';
 import { ArchiveAuditModule } from './ArchiveAuditModule';
+import { MemoDefaultsSettingsModule } from './MemoDefaultsSettingsModule';
 
-export type SettingsTab = 'general' | 'backup' | 'archive' | 'incharges' | 'account';
+export type SettingsTab = 'general' | 'memoDefaults' | 'backup' | 'archive' | 'incharges' | 'account';
 
 interface SettingsModuleProps {
   activeTab: SettingsTab;
@@ -42,6 +44,7 @@ const TABS: Array<{
   icon: React.FC<{ className?: string }>;
 }> = [
   { id: 'general', label: 'General', icon: Sliders },
+  { id: 'memoDefaults', label: 'Memo Defaults', icon: ClipboardList },
   { id: 'backup', label: 'Backup (Excel)', icon: FileSpreadsheet },
   { id: 'archive', label: 'Archive (10 Days)', icon: ArchiveRestore },
   { id: 'incharges', label: 'Incharges', icon: UserCheck },
@@ -123,6 +126,10 @@ export const SettingsModule: React.FC<SettingsModuleProps> = ({
           onUpdateInstitutionName={onUpdateInstitutionName}
           onAdminUpdated={onAdminUpdated}
         />
+      )}
+
+      {activeTab === 'memoDefaults' && admin && (
+        <MemoDefaultsSettingsModule collegeName={collegeName} />
       )}
 
       {activeTab === 'backup' && admin && (

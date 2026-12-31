@@ -280,6 +280,24 @@
       },
       "required": ["id", "session", "semester", "category", "subject"]
     },
+    "MemoProfessorDefault": {
+      "title": "MemoProfessorDefault",
+      "description": "Fixed master default Memo professors and optional default date per subject across all sessions/semesters",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "subject": { "type": "string" },
+        "collegeCentre": { "type": "string" },
+        "professor1Name": { "type": "string" },
+        "professor1College": { "type": "string" },
+        "professor2Name": { "type": "string" },
+        "professor2College": { "type": "string" },
+        "defaultExamDate": { "type": "string" },
+        "columnCount": { "type": "number" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "subject", "professor1Name", "professor2Name"]
+    },
     "DeletionAuditLog": {
       "title": "DeletionAuditLog",
       "description": "Immutable permanent record of administrator database cleanup and backup exports",
@@ -919,6 +937,10 @@
     "/memoSheetConfigs/{configId}": {
       "schema": { "$ref": "#/entities/MemoSheetConfig" },
       "description": "Saved memo sheet examination and professor configuration per subject"
+    },
+    "/memoProfessorDefaults/{defaultId}": {
+      "schema": { "$ref": "#/entities/MemoProfessorDefault" },
+      "description": "Fixed master default Memo professors and optional default date per subject"
     },
     "/deletionAuditLogs/{logId}": {
       "schema": { "$ref": "#/entities/DeletionAuditLog" },

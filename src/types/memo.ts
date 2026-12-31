@@ -1,5 +1,19 @@
 import { SubjectType } from './index';
 
+export interface MemoProfessorDefault {
+  id: string; // e.g. "def_PHYSICS"
+  subject: string; // normalized uppercase subject name, e.g. "PHYSICS"
+  collegeCentre: string;
+  professor1Name: string;
+  professor1College: string;
+  professor2Name: string;
+  professor2College: string;
+  /** Optional default exam date; leave blank for handwritten fill-in space */
+  defaultExamDate?: string;
+  columnCount?: 4 | 5;
+  updatedAt?: string;
+}
+
 export interface MemoSheetConfig {
   id: string;
   session: string;
@@ -19,6 +33,8 @@ export interface MemoSheetConfig {
   updatedAt?: string;
   updatedBy?: string;
   /** Transient UI metadata — not saved to Firestore */
+  isFromFixedDefault?: boolean;
+  /** @deprecated Kept optional for type compatibility with older in-memory objects */
   inheritedFrom?: {
     session: string;
     semester: string;

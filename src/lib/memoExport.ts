@@ -52,17 +52,20 @@ export function formatMemoPaperLabel(category: string, paperName?: string): stri
   return `${catLabel} ${cleanPaper}`;
 }
 
+export const MEMO_BLANK_DATE_SPACE = '__________________________';
+
 export function buildMemoHeaderLines(sheet: MemoSheetData): MemoHeaderLines {
   const semLabel = formatMemoSemester(sheet.semester);
   const sessLabel = (sheet.session || '').trim();
   const subjLabel = (sheet.subject || '').trim().toUpperCase();
   const paperLabel = formatMemoPaperLabel(sheet.category, sheet.paperName);
   const yearLabel = (sheet.examYear || '').trim();
+  const formattedDate = formatMemoDate(sheet.examDate);
 
   return {
     line1: `UG CBCS ${semLabel} SEMESTER (${sessLabel}) ${subjLabel} (${paperLabel}) PRACTICAL EXAM ${yearLabel}`,
     line2: `COLLEGE + CENTRE :- ${(sheet.collegeCentre || '').trim()}`,
-    line3: `DATE :- ${formatMemoDate(sheet.examDate)}`,
+    line3: `DATE :- ${formattedDate || MEMO_BLANK_DATE_SPACE}`,
     line4: `PROFESSOR 1 :- ${formatProfessorLine(sheet.professor1Name, sheet.professor1College)}`,
     line5: `PROFESSOR 2 :- ${formatProfessorLine(sheet.professor2Name, sheet.professor2College)}`,
   };

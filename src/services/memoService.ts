@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -22,7 +23,7 @@ import {
   logActivity,
   normalizeSemester,
 } from './collegeService';
-import { MemoSheetConfig, MemoSubjectOption } from '../types/memo';
+import { MemoProfessorDefault, MemoSheetConfig, MemoSubjectOption } from '../types/memo';
 
 export { getAcademicSessions, getAcademicSemesters };
 
@@ -109,45 +110,186 @@ interface MemoSelectionDataset {
 const MEMO_CACHE_TTL_MS = 60000;
 const memoSelectionCache = new Map<string, MemoSelectionDataset>();
 const memoSelectionInFlight = new Map<string, Promise<MemoSelectionDataset>>();
-let allMemoConfigsCache: { list: MemoSheetConfig[]; timestamp: number } | null = null;
-let allMemoConfigsInFlight: Promise<MemoSheetConfig[]> | null = null;
+let memoDefaultsCache: { list: MemoProfessorDefault[]; bySubject: Map<string, MemoProfessorDefault>; timestamp: number } | null = null;
+let memoDefaultsInFlight: Promise<{ list: MemoProfessorDefault[]; bySubject: Map<string, MemoProfessorDefault> }> | null = null;
 
 export function invalidateMemoCache(): void {
   memoSelectionCache.clear();
-  allMemoConfigsCache = null;
+  memoDefaultsCache = null;
 }
 
 registerCacheInvalidator('memoSelection', invalidateMemoCache);
 
-async function getAllMemoSheetConfigsCached(forceRefresh = false): Promise<MemoSheetConfig[]> {
+export function buildMemoDefaultId(subject: string): string {
+  const clean = normalizeSubjectKey(subject).replace(/[^A-Z0-9]/g, '_');
+  return `def_${clean}`;
+}
+
+async function getMemoDefaultsMapCached(
+  forceRefresh = false
+): Promise<{ list: MemoProfessorDefault[]; bySubject: Map<string, MemoProfessorDefault> }> {
   if (
     !forceRefresh &&
-    allMemoConfigsCache &&
-    Date.now() - allMemoConfigsCache.timestamp < MEMO_CACHE_TTL_MS
+    memoDefaultsCache &&
+    Date.now() - memoDefaultsCache.timestamp < MEMO_CACHE_TTL_MS
   ) {
-    return allMemoConfigsCache.list;
+    return { list: memoDefaultsCache.list, bySubject: memoDefaultsCache.bySubject };
   }
-  if (!forceRefresh && allMemoConfigsInFlight) {
-    return allMemoConfigsInFlight;
+  if (!forceRefresh && memoDefaultsInFlight) {
+    return memoDefaultsInFlight;
   }
 
-  const run = async (): Promise<MemoSheetConfig[]> => {
-    const snap = await getDocs(collection(db, 'memoSheetConfigs'));
-    const list: MemoSheetConfig[] = [];
+  const run = async () => {
+    const snap = await getDocs(collection(db, 'memoProfessorDefaults'));
+    const list: MemoProfessorDefault[] = [];
+    const bySubject = new Map<string, MemoProfessorDefault>();
     snap.forEach((d) => {
-      list.push({ id: d.id, ...d.data() } as MemoSheetConfig);
+      const item = { id: d.id, ...d.data() } as MemoProfessorDefault;
+      list.push(item);
+      const key = normalizeSubjectKey(item.subject);
+      if (key) bySubject.set(key, item);
     });
-    // Most recently updated first so latest saved professor names win as default
-    list.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-    allMemoConfigsCache = { list, timestamp: Date.now() };
-    return list;
+    list.sort((a, b) => a.subject.localeCompare(b.subject));
+    memoDefaultsCache = { list, bySubject, timestamp: Date.now() };
+    return { list, bySubject };
   };
 
-  allMemoConfigsInFlight = run().finally(() => {
-    allMemoConfigsInFlight = null;
+  memoDefaultsInFlight = run().finally(() => {
+    memoDefaultsInFlight = null;
   });
+  return memoDefaultsInFlight;
+}
 
-  return allMemoConfigsInFlight;
+/** Fetches all fixed default Memo Professor records from `memoProfessorDefaults`. */
+export async function getMemoProfessorDefaults(
+  forceRefresh = false
+): Promise<MemoProfessorDefault[]> {
+  const res = await getMemoDefaultsMapCached(forceRefresh);
+  return res.list;
+}
+
+/** Fetches the fixed default Memo Professor record for a single subject, if configured. */
+export async function getMemoProfessorDefaultForSubject(
+  subject: string,
+  forceRefresh = false
+): Promise<MemoProfessorDefault | null> {
+  const key = normalizeSubjectKey(subject);
+  if (!key) return null;
+  const res = await getMemoDefaultsMapCached(forceRefresh);
+  return res.bySubject.get(key) || null;
+}
+
+/** Saves (or updates) the fixed master default Memo Professors & optional default date for a subject. */
+export async function saveMemoProfessorDefault(
+  input: Omit<MemoProfessorDefault, 'id' | 'updatedAt'>
+): Promise<MemoProfessorDefault> {
+  const normSubj = normalizeSubjectKey(input.subject);
+  if (!normSubj) {
+    throw new Error('Subject name is required for saving default professors.');
+  }
+  const id = buildMemoDefaultId(normSubj);
+  const payload: MemoProfessorDefault = {
+    id,
+    subject: normSubj,
+    collegeCentre: String(input.collegeCentre || '').trim(),
+    professor1Name: String(input.professor1Name || '').trim(),
+    professor1College: String(input.professor1College || '').trim(),
+    professor2Name: String(input.professor2Name || '').trim(),
+    professor2College: String(input.professor2College || '').trim(),
+    defaultExamDate: String(input.defaultExamDate || '').trim(),
+    columnCount: input.columnCount === 4 ? 4 : 5,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await setDoc(doc(db, 'memoProfessorDefaults', id), payload, { merge: true });
+  memoDefaultsCache = null;
+  await logActivity(
+    'MEMO_DEFAULT_SAVED',
+    `Updated fixed default Memo professors for ${normSubj}`,
+    'MemoProfessorDefault',
+    id
+  );
+  return payload;
+}
+
+/** Deletes a fixed default Memo Professor record for a subject. */
+export async function deleteMemoProfessorDefault(subject: string): Promise<void> {
+  const normSubj = normalizeSubjectKey(subject);
+  if (!normSubj) return;
+  const id = buildMemoDefaultId(normSubj);
+  await deleteDoc(doc(db, 'memoProfessorDefaults', id));
+  memoDefaultsCache = null;
+  await logActivity(
+    'MEMO_DEFAULT_DELETED',
+    `Removed fixed default Memo professors for ${normSubj}`,
+    'MemoProfessorDefault',
+    id
+  );
+}
+
+/**
+ * Explicit one-time helper (user button triggered ONLY — never called automatically on mount):
+ * Copies existing professor names from `memoSheetConfigs` into `memoProfessorDefaults`
+ * for subjects that do not yet have a fixed default. Leaves `defaultExamDate` blank (`''`).
+ */
+export async function importExistingMemoConfigsToDefaults(): Promise<{
+  importedCount: number;
+  skippedCount: number;
+}> {
+  const [existingDefaults, configsSnap] = await Promise.all([
+    getMemoDefaultsMapCached(true),
+    getDocs(collection(db, 'memoSheetConfigs')),
+  ]);
+
+  const allConfigs: MemoSheetConfig[] = [];
+  configsSnap.forEach((d) => {
+    allConfigs.push({ id: d.id, ...d.data() } as MemoSheetConfig);
+  });
+  // Prefer most recently updated entry per subject
+  allConfigs.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+
+  const latestBySubj = new Map<string, MemoSheetConfig>();
+  for (const cfg of allConfigs) {
+    if (!hasProfessorDetails(cfg)) continue;
+    const key = normalizeSubjectKey(cfg.subject);
+    if (!key || latestBySubj.has(key)) continue;
+    latestBySubj.set(key, cfg);
+  }
+
+  let importedCount = 0;
+  let skippedCount = 0;
+  for (const [subjKey, cfg] of latestBySubj.entries()) {
+    if (existingDefaults.bySubject.has(subjKey)) {
+      skippedCount += 1;
+      continue;
+    }
+    const id = buildMemoDefaultId(subjKey);
+    const payload: MemoProfessorDefault = {
+      id,
+      subject: subjKey,
+      collegeCentre: String(cfg.collegeCentre || '').trim(),
+      professor1Name: String(cfg.professor1Name || '').trim(),
+      professor1College: String(cfg.professor1College || '').trim(),
+      professor2Name: String(cfg.professor2Name || '').trim(),
+      professor2College: String(cfg.professor2College || '').trim(),
+      defaultExamDate: '', // Always blank by default for handwritten fill-in space
+      columnCount: cfg.columnCount === 4 ? 4 : 5,
+      updatedAt: new Date().toISOString(),
+    };
+    await setDoc(doc(db, 'memoProfessorDefaults', id), payload, { merge: true });
+    importedCount += 1;
+  }
+
+  memoDefaultsCache = null;
+  if (importedCount > 0) {
+    await logActivity(
+      'MEMO_DEFAULTS_IMPORTED',
+      `Imported ${importedCount} existing subject professor default(s) into Memo Defaults (date kept blank)`,
+      'MemoProfessorDefault',
+      'bulk_import'
+    );
+  }
+  return { importedCount, skippedCount };
 }
 
 async function getMemoSelectionDataset(
@@ -434,13 +576,13 @@ export async function fetchMemoRollNumbers(params: {
 }
 
 /**
- * Loads Memo Sheet examination & professor config from `memoSheetConfigs`.
- * Resolution priority:
- * 1. Exact paper-specific doc (`session + semester + category + paperName + subject`)
- *    - If it has blank professor names, fills professors from the latest saved config for the same subject.
- * 2. Legacy subject-level doc (`session + semester + category + subject`) — date kept blank when inherited across papers.
- * 3. Most recently saved config from the same `session + semester + category + subject` (e.g. MJC 5 -> MJC 6) — date kept blank.
- * 4. Most recently saved config from previous sessions/semesters for the same `subject` (preferring same category) — date kept blank.
+ * Loads Memo Sheet examination & professor config.
+ * Resolution order (strictly NO scanning/retrieving from older session documents):
+ * 1. Exact session/semester/category/paper override doc in `memoSheetConfigs/{targetId}`.
+ *    - If it exists with blank professor names, fills professors from fixed default (`memoProfessorDefaults`).
+ * 2. Fixed master default doc in `memoProfessorDefaults/{subject}`.
+ *    - Default examDate stays blank (`''`) unless explicitly configured in Settings -> Memo Defaults.
+ * 3. Otherwise returns `null`.
  */
 export async function getMemoSheetConfig(
   session: string,
@@ -451,108 +593,64 @@ export async function getMemoSheetConfig(
 ): Promise<MemoSheetConfig | null> {
   const normPaper = normalizePaperName(paperName);
   const normSubj = normalizeSubjectKey(subject);
-  const normCat = category.trim().toUpperCase();
-  const normSem = normalizeSemester(semester);
   const targetId = buildMemoConfigId(session, semester, category, subject, normPaper || undefined);
 
-  const findBestInherited = async (): Promise<MemoSheetConfig | null> => {
-    if (!normSubj) return null;
-    const allConfigs = await getAllMemoSheetConfigsCached();
-    const sameSubject = allConfigs.filter(
-      (c) => normalizeSubjectKey(c.subject) === normSubj && hasProfessorDetails(c)
-    );
-    if (sameSubject.length === 0) return null;
-
-    return (
-      sameSubject.find(
-        (c) =>
-          String(c.session || '').trim() === session.trim() &&
-          normalizeSemester(c.semester) === normSem &&
-          String(c.category || '').trim().toUpperCase() === normCat
-      ) ||
-      sameSubject.find((c) => String(c.category || '').trim().toUpperCase() === normCat) ||
-      sameSubject[0]
-    );
-  };
-
   try {
-    // 1. Exact paper-specific config (or legacy doc when no paperName)
+    // 1. Exact session/semester/category/paper override
     const exactSnap = await getDoc(doc(db, 'memoSheetConfigs', targetId));
     if (exactSnap.exists()) {
       const exactData = { id: exactSnap.id, ...exactSnap.data() } as MemoSheetConfig;
+      const cleanExactDate = String(exactData.examDate || '').trim();
       if (hasProfessorDetails(exactData)) {
         return {
           ...exactData,
-          examDate: String(exactData.examDate || '').trim(),
+          examDate: cleanExactDate,
+          isFromFixedDefault: false,
         };
       }
-      const fallback = await findBestInherited();
-      if (!fallback) {
+      const fixedDef = normSubj ? await getMemoProfessorDefaultForSubject(normSubj) : null;
+      if (!fixedDef) {
         return {
           ...exactData,
-          examDate: String(exactData.examDate || '').trim(),
+          examDate: cleanExactDate,
+          isFromFixedDefault: false,
         };
       }
       return {
         ...exactData,
-        examDate: String(exactData.examDate || '').trim(),
-        collegeCentre: exactData.collegeCentre || fallback.collegeCentre,
-        professor1Name: fallback.professor1Name || '',
-        professor1College: fallback.professor1College || '',
-        professor2Name: fallback.professor2Name || '',
-        professor2College: fallback.professor2College || '',
-        columnCount: exactData.columnCount || fallback.columnCount || 5,
-        inheritedFrom: {
-          session: fallback.session,
-          semester: fallback.semester,
-          category: fallback.category,
-          paperName: fallback.paperName || undefined,
-        },
+        examDate: cleanExactDate || String(fixedDef.defaultExamDate || '').trim(),
+        collegeCentre: exactData.collegeCentre || fixedDef.collegeCentre,
+        professor1Name: fixedDef.professor1Name || '',
+        professor1College: fixedDef.professor1College || '',
+        professor2Name: fixedDef.professor2Name || '',
+        professor2College: fixedDef.professor2College || '',
+        columnCount: exactData.columnCount || fixedDef.columnCount || 5,
+        isFromFixedDefault: true,
       };
     }
 
-    // 2. Legacy subject-level config in the same session + semester + category
-    if (normPaper) {
-      const legacyId = buildMemoConfigId(session, semester, category, subject);
-      const legacySnap = await getDoc(doc(db, 'memoSheetConfigs', legacyId));
-      if (legacySnap.exists()) {
-        const legacyData = { id: legacySnap.id, ...legacySnap.data() } as MemoSheetConfig;
-        if (hasProfessorDetails(legacyData)) {
-          return {
-            ...legacyData,
-            id: targetId,
-            paperName: normPaper,
-            examDate: '',
-            inheritedFrom: {
-              session: legacyData.session,
-              semester: legacyData.semester,
-              category: legacyData.category,
-              paperName: legacyData.paperName || undefined,
-            },
-          };
-        }
-      }
-    }
-
-    // 3. & 4. Fallback from cached configs (always keep examDate blank when inherited)
-    const bestMatch = await findBestInherited();
-    if (!bestMatch) return null;
+    // 2. Fixed master default (never retrieves from older session documents)
+    if (!normSubj) return null;
+    const fixedDef = await getMemoProfessorDefaultForSubject(normSubj);
+    if (!fixedDef) return null;
 
     return {
-      ...bestMatch,
       id: targetId,
       session,
       semester,
       category,
-      subject,
+      subject: normSubj,
       paperName: normPaper || undefined,
-      examDate: '',
-      inheritedFrom: {
-        session: bestMatch.session,
-        semester: bestMatch.semester,
-        category: bestMatch.category,
-        paperName: bestMatch.paperName || undefined,
-      },
+      examYear: String(new Date().getFullYear()),
+      examDate: String(fixedDef.defaultExamDate || '').trim(),
+      collegeCentre: fixedDef.collegeCentre || 'NGM DEGREE COLLEGE, BHELAHI',
+      professor1Name: fixedDef.professor1Name || '',
+      professor1College: fixedDef.professor1College || '',
+      professor2Name: fixedDef.professor2Name || '',
+      professor2College: fixedDef.professor2College || '',
+      columnCount: fixedDef.columnCount === 4 ? 4 : 5,
+      updatedAt: fixedDef.updatedAt,
+      isFromFixedDefault: true,
     };
   } catch (err) {
     console.warn('Could not fetch memo sheet config:', err);
@@ -561,12 +659,14 @@ export async function getMemoSheetConfig(
 }
 
 /**
- * Saves Memo Sheet examination & professor details to `memoSheetConfigs`.
- * When `paperName` is set (e.g. MJC 5), writes to a paper-specific document so
- * MJC 5, MJC 6, and MJC 7 can each store their own date/professor overrides cleanly.
+ * Saves Memo Sheet examination & professor details as an override for this specific
+ * session + semester + category + paper.
+ * When `options.alsoUpdateFixedDefault` is true, also updates the fixed master default
+ * in `memoProfessorDefaults` (preserving its blank/configured `defaultExamDate` unless specified).
  */
 export async function saveMemoSheetConfig(
-  config: Omit<MemoSheetConfig, 'id' | 'updatedAt' | 'inheritedFrom'>
+  config: Omit<MemoSheetConfig, 'id' | 'updatedAt' | 'inheritedFrom' | 'isFromFixedDefault'>,
+  options?: { alsoUpdateFixedDefault?: boolean }
 ): Promise<MemoSheetConfig> {
   const normPaper = normalizePaperName(config.paperName);
   const id = buildMemoConfigId(
@@ -576,7 +676,11 @@ export async function saveMemoSheetConfig(
     config.subject,
     normPaper || undefined
   );
-  const { inheritedFrom: _ignored, ...cleanConfig } = config as MemoSheetConfig;
+  const {
+    inheritedFrom: _ignoredInherited,
+    isFromFixedDefault: _ignoredFlag,
+    ...cleanConfig
+  } = config as MemoSheetConfig;
   const payload: MemoSheetConfig = {
     ...cleanConfig,
     examDate: String(cleanConfig.examDate || '').trim(),
@@ -586,7 +690,22 @@ export async function saveMemoSheetConfig(
   };
 
   await setDoc(doc(db, 'memoSheetConfigs', id), payload, { merge: true });
-  allMemoConfigsCache = null;
+
+  if (options?.alsoUpdateFixedDefault) {
+    const existingDef = await getMemoProfessorDefaultForSubject(config.subject);
+    await saveMemoProfessorDefault({
+      subject: config.subject,
+      collegeCentre: config.collegeCentre,
+      professor1Name: config.professor1Name,
+      professor1College: config.professor1College,
+      professor2Name: config.professor2Name,
+      professor2College: config.professor2College,
+      // Keep default date blank unless already set in Settings -> Memo Defaults
+      defaultExamDate: existingDef?.defaultExamDate || '',
+      columnCount: config.columnCount === 4 ? 4 : 5,
+    });
+  }
+
   const paperLabel = normPaper || config.category;
   await logActivity(
     'MEMO_CONFIG_SAVED',
@@ -594,5 +713,5 @@ export async function saveMemoSheetConfig(
     'MemoSheetConfig',
     id
   );
-  return payload;
+  return { ...payload, isFromFixedDefault: false };
 }
