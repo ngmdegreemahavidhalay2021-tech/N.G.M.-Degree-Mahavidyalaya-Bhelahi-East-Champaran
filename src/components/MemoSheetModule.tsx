@@ -81,7 +81,7 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
 
   // Examination & Professor details (editable per subject/paper)
   const [examYear, setExamYear] = useState<string>(String(new Date().getFullYear()));
-  const [examDate, setExamDate] = useState<string>(new Date().toISOString().slice(0, 10));
+  const [examDate, setExamDate] = useState<string>('');
   const [collegeCentre, setCollegeCentre] = useState<string>(DEFAULT_COLLEGE_CENTRE);
   const [professor1Name, setProfessor1Name] = useState<string>('');
   const [professor1College, setProfessor1College] = useState<string>('');
@@ -143,6 +143,8 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
       setSelectedKey('');
       setBatchSelectedKeys([]);
       setRollNumbers([]);
+      setExamDate('');
+      setInheritedFromInfo(null);
       return;
     }
     let mounted = true;
@@ -263,7 +265,8 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
 
         if (savedCfg) {
           setExamYear(savedCfg.examYear || String(new Date().getFullYear()));
-          setExamDate(savedCfg.examDate || new Date().toISOString().slice(0, 10));
+          // Keep date blank when inherited from another session/semester/paper; only show explicitly saved date
+          setExamDate(savedCfg.inheritedFrom ? '' : (savedCfg.examDate || ''));
           setCollegeCentre(savedCfg.collegeCentre || DEFAULT_COLLEGE_CENTRE);
           setProfessor1Name(savedCfg.professor1Name || '');
           setProfessor1College(savedCfg.professor1College || '');
@@ -273,6 +276,7 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
           setInheritedFromInfo(savedCfg.inheritedFrom || null);
           setSavedConfigsMap((prev) => ({ ...prev, [itemKey]: savedCfg }));
         } else {
+          setExamDate('');
           setInheritedFromInfo(null);
           setProfessor1Name('');
           setProfessor1College('');
@@ -300,7 +304,6 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
     if (!selectedCategory) errors.push('Select a Subject Category (MJC / MIC / MDC).');
     if (!selectedSubject) errors.push('Select a Subject.');
     if (!examYear.trim()) errors.push('Enter the Examination Year.');
-    if (!examDate.trim()) errors.push('Select or enter the Examination Date.');
     if (!collegeCentre.trim()) errors.push('Enter the College + Centre.');
     if (!professor1Name.trim()) errors.push('Enter Professor 1 Name.');
     if (!professor1College.trim()) errors.push('Enter Professor 1 College Name.');
@@ -385,7 +388,6 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
     if (!cfg) return false;
     return Boolean(
       cfg.examYear?.trim() &&
-        cfg.examDate?.trim() &&
         cfg.collegeCentre?.trim() &&
         cfg.professor1Name?.trim() &&
         cfg.professor1College?.trim() &&
@@ -405,7 +407,6 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
 
     const detailErrors: string[] = [];
     if (!examYear.trim()) detailErrors.push('Examination Year');
-    if (!examDate.trim()) detailErrors.push('Examination Date');
     if (!collegeCentre.trim()) detailErrors.push('College + Centre');
     if (!professor1Name.trim()) detailErrors.push('Professor 1 Name');
     if (!professor1College.trim()) detailErrors.push('Professor 1 College');
@@ -439,7 +440,30 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
         columnCount,
       });
       setInheritedFromInfo(null);
-      setSavedConfigsMap((prev) => ({ ...prev, [selectedKey]: saved }));
+      setSavedConfigsMap((prev) => {
+        const next: Record<string, MemoSheetConfig | null> = { ...prev, [selectedKey]: saved };
+        const normSavedSubj = selectedSubject.trim().replace(/\s+/g, ' ').toUpperCase();
+        // Immediately reflect updated professor defaults on sibling papers of the same subject that are not explicitly saved
+        availableSubjects.forEach((item) => {
+          if (item.key === selectedKey) return;
+          if (item.subject.trim().replace(/\s+/g, ' ').toUpperCase() !== normSavedSubj) return;
+          const existing = prev[item.key];
+          if (!existing || existing.inheritedFrom) {
+            next[item.key] = {
+              ...saved,
+              paperName: item.paperName || undefined,
+              examDate: '',
+              inheritedFrom: {
+                session: saved.session,
+                semester: saved.semester,
+                category: saved.category,
+                paperName: saved.paperName || undefined,
+              },
+            };
+          }
+        });
+        return next;
+      });
       setStatusMessage({
         type: 'success',
         text: `Saved examination & professor details for ${selectedSubject} (${selectedPaperLabel}) — ${selectedSession} / ${selectedSemester}.`,
@@ -593,7 +617,7 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
         subject: item.subject,
         paperName: item.paperName || undefined,
         examYear: cfg!.examYear.trim(),
-        examDate: cfg!.examDate.trim(),
+        examDate: (cfg!.examDate || '').trim(),
         collegeCentre: cfg!.collegeCentre.trim(),
         professor1Name: cfg!.professor1Name.trim(),
         professor1College: cfg!.professor1College.trim(),
@@ -1039,16 +1063,30 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
                   </div>
 
                   <div>
-                    <label className="block text-slate-400 mb-1 font-semibold flex items-center gap-1">
-                      <Calendar className="w-3.5 h-3.5 text-blue-400" />
-                      Examination Date *
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-slate-400 font-semibold flex items-center gap-1">
+                        <Calendar className="w-3.5 h-3.5 text-blue-400" />
+                        Examination Date (Optional)
+                      </label>
+                      {examDate && (
+                        <button
+                          type="button"
+                          onClick={() => setExamDate('')}
+                          className="text-[10px] font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="date"
                       value={examDate}
                       onChange={(e) => setExamDate(e.target.value)}
                       className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-blue-500"
                     />
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      Blank chhodne par Memo me date khali rahegi.
+                    </p>
                   </div>
 
                   <div>
@@ -1075,7 +1113,7 @@ export const MemoSheetModule: React.FC<MemoSheetModuleProps> = ({ collegeName })
                         {inheritedFromInfo.session} &bull; {inheritedFromInfo.semester} (
                         {formatMemoPaperLabel(inheritedFromInfo.category, inheritedFromInfo.paperName)})
                       </strong>
-                      . Edit &amp; Save only if you want a different name/date for {selectedPaperLabel}.
+                      . Date blank rakhi gayi hai — zaroorat ho tabhi date dalen. Edit &amp; Save sirf tab karein jab naya naam/date dalna ho.
                     </span>
                   </div>
                 )}

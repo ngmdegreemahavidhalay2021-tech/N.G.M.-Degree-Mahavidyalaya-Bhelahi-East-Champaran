@@ -33,8 +33,22 @@ export function normalizePaperName(raw?: string | null): string {
     .toUpperCase();
 }
 
+export function normalizeSubjectKey(raw?: string | null): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+}
+
+function hasProfessorDetails(cfg?: Partial<MemoSheetConfig> | null): boolean {
+  if (!cfg) return false;
+  return Boolean(
+    String(cfg.professor1Name || '').trim() || String(cfg.professor2Name || '').trim()
+  );
+}
+
 export function buildMemoOptionKey(subject: string, paperName?: string | null): string {
-  const cleanSubj = String(subject || '').trim().toUpperCase();
+  const cleanSubj = normalizeSubjectKey(subject);
   const cleanPaper = normalizePaperName(paperName);
   return cleanPaper ? `${cleanSubj}::${cleanPaper}` : cleanSubj;
 }
@@ -423,9 +437,10 @@ export async function fetchMemoRollNumbers(params: {
  * Loads Memo Sheet examination & professor config from `memoSheetConfigs`.
  * Resolution priority:
  * 1. Exact paper-specific doc (`session + semester + category + paperName + subject`)
- * 2. Legacy subject-level doc (`session + semester + category + subject`)
- * 3. Any saved config from the same `session + semester + category + subject` (e.g. MJC 5 -> MJC 6)
- * 4. Most recently saved config from previous sessions for the same `subject` (preferring same category)
+ *    - If it has blank professor names, fills professors from the latest saved config for the same subject.
+ * 2. Legacy subject-level doc (`session + semester + category + subject`) — date kept blank when inherited across papers.
+ * 3. Most recently saved config from the same `session + semester + category + subject` (e.g. MJC 5 -> MJC 6) — date kept blank.
+ * 4. Most recently saved config from previous sessions/semesters for the same `subject` (preferring same category) — date kept blank.
  */
 export async function getMemoSheetConfig(
   session: string,
@@ -435,16 +450,65 @@ export async function getMemoSheetConfig(
   paperName?: string
 ): Promise<MemoSheetConfig | null> {
   const normPaper = normalizePaperName(paperName);
-  const normSubj = subject.trim().toUpperCase();
+  const normSubj = normalizeSubjectKey(subject);
   const normCat = category.trim().toUpperCase();
   const normSem = normalizeSemester(semester);
   const targetId = buildMemoConfigId(session, semester, category, subject, normPaper || undefined);
+
+  const findBestInherited = async (): Promise<MemoSheetConfig | null> => {
+    if (!normSubj) return null;
+    const allConfigs = await getAllMemoSheetConfigsCached();
+    const sameSubject = allConfigs.filter(
+      (c) => normalizeSubjectKey(c.subject) === normSubj && hasProfessorDetails(c)
+    );
+    if (sameSubject.length === 0) return null;
+
+    return (
+      sameSubject.find(
+        (c) =>
+          String(c.session || '').trim() === session.trim() &&
+          normalizeSemester(c.semester) === normSem &&
+          String(c.category || '').trim().toUpperCase() === normCat
+      ) ||
+      sameSubject.find((c) => String(c.category || '').trim().toUpperCase() === normCat) ||
+      sameSubject[0]
+    );
+  };
 
   try {
     // 1. Exact paper-specific config (or legacy doc when no paperName)
     const exactSnap = await getDoc(doc(db, 'memoSheetConfigs', targetId));
     if (exactSnap.exists()) {
-      return { id: exactSnap.id, ...exactSnap.data() } as MemoSheetConfig;
+      const exactData = { id: exactSnap.id, ...exactSnap.data() } as MemoSheetConfig;
+      if (hasProfessorDetails(exactData)) {
+        return {
+          ...exactData,
+          examDate: String(exactData.examDate || '').trim(),
+        };
+      }
+      const fallback = await findBestInherited();
+      if (!fallback) {
+        return {
+          ...exactData,
+          examDate: String(exactData.examDate || '').trim(),
+        };
+      }
+      return {
+        ...exactData,
+        examDate: String(exactData.examDate || '').trim(),
+        collegeCentre: exactData.collegeCentre || fallback.collegeCentre,
+        professor1Name: fallback.professor1Name || '',
+        professor1College: fallback.professor1College || '',
+        professor2Name: fallback.professor2Name || '',
+        professor2College: fallback.professor2College || '',
+        columnCount: exactData.columnCount || fallback.columnCount || 5,
+        inheritedFrom: {
+          session: fallback.session,
+          semester: fallback.semester,
+          category: fallback.category,
+          paperName: fallback.paperName || undefined,
+        },
+      };
     }
 
     // 2. Legacy subject-level config in the same session + semester + category
@@ -453,41 +517,26 @@ export async function getMemoSheetConfig(
       const legacySnap = await getDoc(doc(db, 'memoSheetConfigs', legacyId));
       if (legacySnap.exists()) {
         const legacyData = { id: legacySnap.id, ...legacySnap.data() } as MemoSheetConfig;
-        return {
-          ...legacyData,
-          id: targetId,
-          paperName: normPaper,
-          inheritedFrom: {
-            session: legacyData.session,
-            semester: legacyData.semester,
-            category: legacyData.category,
-            paperName: legacyData.paperName || undefined,
-          },
-        };
+        if (hasProfessorDetails(legacyData)) {
+          return {
+            ...legacyData,
+            id: targetId,
+            paperName: normPaper,
+            examDate: '',
+            inheritedFrom: {
+              session: legacyData.session,
+              semester: legacyData.semester,
+              category: legacyData.category,
+              paperName: legacyData.paperName || undefined,
+            },
+          };
+        }
       }
     }
 
-    if (!normSubj) return null;
-
-    // 3. & 4. Fallback from cached configs
-    const allConfigs = await getAllMemoSheetConfigsCached();
-    const sameSubject = allConfigs.filter(
-      (c) =>
-        String(c.subject || '').trim().toUpperCase() === normSubj &&
-        (String(c.professor1Name || '').trim() || String(c.professor2Name || '').trim())
-    );
-
-    if (sameSubject.length === 0) return null;
-
-    const bestMatch =
-      sameSubject.find(
-        (c) =>
-          String(c.session || '').trim() === session.trim() &&
-          normalizeSemester(c.semester) === normSem &&
-          String(c.category || '').trim().toUpperCase() === normCat
-      ) ||
-      sameSubject.find((c) => String(c.category || '').trim().toUpperCase() === normCat) ||
-      sameSubject[0];
+    // 3. & 4. Fallback from cached configs (always keep examDate blank when inherited)
+    const bestMatch = await findBestInherited();
+    if (!bestMatch) return null;
 
     return {
       ...bestMatch,
@@ -497,6 +546,7 @@ export async function getMemoSheetConfig(
       category,
       subject,
       paperName: normPaper || undefined,
+      examDate: '',
       inheritedFrom: {
         session: bestMatch.session,
         semester: bestMatch.semester,
@@ -529,6 +579,7 @@ export async function saveMemoSheetConfig(
   const { inheritedFrom: _ignored, ...cleanConfig } = config as MemoSheetConfig;
   const payload: MemoSheetConfig = {
     ...cleanConfig,
+    examDate: String(cleanConfig.examDate || '').trim(),
     ...(normPaper ? { paperName: normPaper } : {}),
     id,
     updatedAt: new Date().toISOString(),
